@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Northstar Homes — Fictional Property Map</title>
+    <style>
+      :root {
+        color: #102a43;
+        font-family: system-ui, sans-serif;
+      }
+
+      body {
+        margin: 0;
+        background: #f0f4f8;
+      }
+
+      header {
+        align-items: center;
+        background: #ffffff;
+        display: flex;
+        justify-content: space-between;
+        padding: 1rem 1.5rem;
+      }
+
+      main {
+        padding: 1.5rem;
+      }
+
+      [data-property-map] {
+        background: linear-gradient(135deg, #d9e2ec, #bcccdc);
+        border: 1px solid #9fb3c8;
+        border-radius: 1rem;
+        min-height: 32rem;
+        position: relative;
+      }
+
+      .property-marker {
+        background: #ffffff;
+        border: 2px solid #334e68;
+        border-radius: 50%;
+        height: 1rem;
+        position: absolute;
+        width: 1rem;
+      }
+
+      .property-marker:nth-child(1) {
+        left: 24%;
+        top: 31%;
+      }
+
+      .property-marker:nth-child(2) {
+        left: 66%;
+        top: 58%;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Northstar Homes</strong>
+      <button id="host-control" type="button">Host control · <span>0</span></button>
+    </header>
+    <main>
+      <h1>Fictional property map</h1>
+      <p>This fixture contains no real property or transit data.</p>
+      <section
+        aria-label="Fictional property map"
+        data-property-map
+        data-transitstay-fixture="northstar-v1"
+      >
+        <span class="property-marker" aria-label="Fictional property A"></span>
+        <span class="property-marker" aria-label="Fictional property B"></span>
+      </section>
+    </main>
+    <script>
+      const count = document.querySelector('#host-control span');
+      document.querySelector('#host-control').addEventListener('click', () => {
+        count.textContent = String(Number(count.textContent) + 1);
+      });
+    </script>
+  </body>
+</html>

@@ -16,3 +16,12 @@ apps/extension/test-dist
 dist
 .legacy-parser-*
 /apps/extension/generated/*
+
+# Public/private repository boundary
+/private-pipeline/
+/production-data/
+/signing-keys/
+
+# Test artifacts
+/test-results/
+/playwright-report/

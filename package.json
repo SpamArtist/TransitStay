@@ -1,0 +1,32 @@
+{
+  "name": "transitstay",
+  "version": "0.1.0",
+  "description": "TransitStay Core browser extension",
+  "license": "MPL-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wxt build -b chrome",
+    "dev": "wxt -b chrome",
+    "prepare": "wxt prepare",
+    "test": "npm run test:smoke",
+    "test:smoke": "npm run build && playwright test",
+    "typecheck": "tsc --noEmit",
+    "zip": "wxt zip -b chrome"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "typescript": "7.0.2",
+    "wxt": "0.20.27"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "overrides": {
+    "adm-zip": "0.6.0",
+    "esbuild": "0.28.1",
+    "shell-quote": "1.10.0",
+    "tmp": "0.2.7",
+    "uuid": "11.1.1"
+  }
+}
