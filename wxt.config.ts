@@ -9,6 +9,7 @@ export default defineConfig({
     permissions: ['scripting'],
     optional_host_permissions: [
       'http://127.0.0.1:47831/*',
+      'https://static.transitstay.test/*',
       'https://www.immobilienscout24.de/*',
     ],
   },

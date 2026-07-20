@@ -10,6 +10,8 @@ import {
 } from '@playwright/test';
 
 const fixtureUrl = 'http://127.0.0.1:47831';
+const regionPackOrigin = 'https://static.transitstay.test/*';
+const regionPackRoute = 'https://static.transitstay.test/**';
 const liveOrigin = 'https://www.immobilienscout24.de/*';
 const livePageUrl =
   'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
@@ -20,9 +22,11 @@ let extensionId: string;
 let profileDirectory: string;
 let fixturePage: Page;
 let liveFixtureHtml: string;
+let regionPackFiles: Map<string, Buffer>;
 
 test.beforeAll(async () => {
   liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
+  regionPackFiles = await readRegionPackFiles();
   profileDirectory = await mkdtemp(
     path.join(tmpdir(), 'transitstay-playwright-'),
   );
@@ -46,6 +50,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await routeRegionPack();
   await grantFixtureAccess();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
@@ -77,6 +82,164 @@ test('installs, activates, and tears down without interfering with the host', as
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('2');
+});
+
+test('installs a signed fictional Region Pack and renders its decoded routes and stops', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-id',
+    'fictional-northstar-region',
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-key-id',
+    'fictional-region-test-key-2026-07',
+  );
+
+  await selectTransitLine('Bus 42');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+  await expect(
+    overlay.locator('[data-transitstay-stop^="fictional-bus-42-stop-"]'),
+  ).toHaveCount(5);
+});
+
+test('rejects invalid Region Pack stages without partial activation', async () => {
+  const cases = [
+    ['manifest-wrong-keyid.json', 'manifest-keyid'],
+    ['manifest-wrong-signature.json', 'manifest-signature'],
+    ['manifest-bad-hash.json', 'file-hash'],
+    ['manifest-bad-size.json', 'file-size'],
+    ['manifest-bad-version.json', 'manifest-version'],
+    ['manifest-bad-byte-limit-string.json', 'manifest-schema'],
+    ['manifest-bad-max-schema-string.json', 'manifest-schema'],
+    ['manifest-manifest-limit-too-small.json', 'file-size'],
+    ['manifest-cross-origin-file.json', 'file-url'],
+    ['manifest-traversal-file.json', 'file-url'],
+    ['manifest-bad-schema.json', 'catalogue-schema'],
+    ['manifest-bad-routes.json', 'tile-schema'],
+    ['manifest-bad-routes-zero-count.json', 'tile-schema'],
+    ['manifest-bad-routes-invalid-order.json', 'tile-schema'],
+    ['manifest-bad-routes-truncated-pair.json', 'tile-schema'],
+    ['manifest-bad-routes-moveto-two.json', 'tile-schema'],
+    ['manifest-bad-routes-no-lineto.json', 'tile-schema'],
+    ['manifest-bad-routes-outside.json', 'tile-schema'],
+    ['manifest-bad-routes-duplicate-line.json', 'tile-schema'],
+    ['manifest-bad-routes-unknown-line.json', 'tile-schema'],
+    ['manifest-bad-stops-extra-line.json', 'tile-schema'],
+    ['manifest-bad-stops-duplicate-stop.json', 'tile-schema'],
+    ['manifest-bad-stops-unknown-line.json', 'tile-schema'],
+  ] as const;
+
+  const popup = await openPopup();
+  for (const [manifestName, code] of cases) {
+    await clearRegionPack(popup);
+    await routeRegionPack(manifestName);
+    await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+    await expect(popup.getByRole('status')).toHaveText(
+      'No compatible fictional property map was found. The host remains unchanged.',
+    );
+    expect(await readActivePackInTests(popup)).toBeNull();
+    await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+    expect(code).toMatch(/^(manifest-keyid|manifest-signature|file-hash|file-size|file-url|manifest-version|manifest-schema|catalogue-schema|tile-schema)$/);
+  }
+  await popup.close();
+});
+
+test('rejects invalid activation targets before background work runs', async () => {
+  const popup = await openPopup();
+  await clearRegionPack(popup);
+  const result = await popup.evaluate(async () => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<unknown>;
+          };
+        };
+      }
+    ).chrome;
+
+    return await chromeApi.runtime.sendMessage({
+      type: 'transitstay:activate',
+      target: 'bad-target',
+    });
+  });
+  expect(result).toBeUndefined();
+  expect(await readActivePackInTests(popup)).toBeNull();
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await popup.close();
+});
+
+test('installs from a clean live path with only live activation UI', async () => {
+  const popup = await openPopup();
+  await clearRegionPack(popup);
+  await removeHostAccess(`${fixtureUrl}/*`);
+  await removeHostAccess(regionPackOrigin);
+  expect(await hasHostAccess(`${fixtureUrl}/*`)).toBe(false);
+  expect(await hasHostAccess(regionPackOrigin)).toBe(false);
+  await context.route('https://www.immobilienscout24.de/**', async (route) => {
+    await route.fulfill({
+      body: liveFixtureHtml,
+      contentType: 'text/html; charset=utf-8',
+      status: 200,
+    });
+  });
+  await fixturePage.goto(livePageUrl);
+  await grantHostAccess(liveOrigin);
+  await grantHostAccess(regionPackOrigin);
+
+  await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
+  );
+  expect((await readActivePackInTests(popup))?.id).toBe('fictional-northstar-region');
+  await selectTransitLine('Bus 42');
+  await expect(
+    fixturePage
+      .locator('#transitstay-root')
+      .locator('[data-transitstay-route="fictional-bus-42"]'),
+  ).toBeAttached();
+  await context.unroute('https://www.immobilienscout24.de/**');
+  await popup.close();
+});
+
+test('commits Region Pack storage atomically when a later install fails', async () => {
+  const popup = await openPopup();
+  await clearRegionPack(popup);
+  await routeRegionPack();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  expect((await readActivePackInTests(popup))?.id).toBe('fictional-northstar-region');
+
+  await routeRegionPack('manifest-bad-routes.json');
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  const activePack = await readActivePackInTests(popup);
+  expect(activePack?.id).toBe('fictional-northstar-region');
+  expect(activePack?.lines).toHaveLength(6);
+  await popup.close();
+});
+
+test('rejects oversized Region Pack responses before activation', async () => {
+  const popup = await openPopup();
+  await clearRegionPack(popup);
+  await routeRegionPack(
+    'manifest-oversized-catalogue.json',
+    new Map([['oversized-catalogue.json', Buffer.alloc(17000, 32)]]),
+  );
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  expect(await readActivePackInTests(popup)).toBeNull();
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await popup.close();
 });
 
 test('isolates activation failure from an incompatible host page', async () => {
@@ -424,7 +587,129 @@ test('preserves Transit Selection through viewport changes and temporary absence
 async function openPopup(): Promise<Page> {
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(popup.locator('body')).toHaveAttribute(
+    'data-transitstay-popup-ready',
+    'true',
+  );
   return popup;
+}
+
+async function readRegionPackFiles(): Promise<Map<string, Buffer>> {
+  const fileNames = [
+    'manifest.json',
+    'manifest-wrong-keyid.json',
+    'manifest-wrong-signature.json',
+    'manifest-bad-hash.json',
+    'manifest-bad-byte-limit-string.json',
+    'manifest-bad-max-schema-string.json',
+    'manifest-manifest-limit-too-small.json',
+    'manifest-cross-origin-file.json',
+    'manifest-traversal-file.json',
+    'manifest-bad-size.json',
+    'manifest-bad-version.json',
+    'manifest-bad-schema.json',
+    'manifest-bad-routes.json',
+    'manifest-bad-routes-zero-count.json',
+    'manifest-bad-routes-invalid-order.json',
+    'manifest-bad-routes-truncated-pair.json',
+    'manifest-bad-routes-moveto-two.json',
+    'manifest-bad-routes-no-lineto.json',
+    'manifest-bad-routes-outside.json',
+    'manifest-bad-routes-duplicate-line.json',
+    'manifest-bad-routes-unknown-line.json',
+    'manifest-bad-stops-extra-line.json',
+    'manifest-bad-stops-duplicate-stop.json',
+    'manifest-bad-stops-unknown-line.json',
+    'manifest-oversized-catalogue.json',
+    'catalogue.json',
+    'bad-catalogue.json',
+    'routes.mvt',
+    'bad-routes.mvt',
+    'bad-routes-zero-count.mvt',
+    'bad-routes-invalid-order.mvt',
+    'bad-routes-truncated-pair.mvt',
+    'bad-routes-moveto-two.mvt',
+    'bad-routes-no-lineto.mvt',
+    'bad-routes-outside.mvt',
+    'bad-routes-duplicate-line.mvt',
+    'bad-routes-unknown-line.mvt',
+    'bad-stops-extra-line.mvt',
+    'bad-stops-duplicate-stop.mvt',
+    'bad-stops-unknown-line.mvt',
+    'stops.mvt',
+  ];
+  return new Map(
+    await Promise.all(
+      fileNames.map(async (fileName) => [
+        fileName,
+        await readFile(path.join('tests/fixtures/region-pack', fileName)),
+      ] as const),
+    ),
+  );
+}
+
+async function routeRegionPack(
+  manifestName = 'manifest.json',
+  overrides = new Map<string, Buffer>(),
+): Promise<void> {
+  await context.unroute(regionPackRoute).catch(() => undefined);
+  await context.route(regionPackRoute, async (route) => {
+    const fileName = path.basename(new URL(route.request().url()).pathname);
+    const servedName = fileName === 'manifest.json' ? manifestName : fileName;
+    const body = overrides.get(servedName) ?? regionPackFiles.get(servedName);
+    if (!body) {
+      await route.fulfill({ status: 404 });
+      return;
+    }
+    await route.fulfill({
+      body,
+      contentType: servedName.endsWith('.json')
+        ? 'application/json; charset=utf-8'
+        : 'application/vnd.mapbox-vector-tile',
+      status: 200,
+    });
+  });
+}
+
+async function readActivePackInTests(
+  popup: Page,
+): Promise<{ id?: string; lines?: unknown[] } | null> {
+  return await popup.evaluate(async () => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<unknown>;
+          };
+        };
+      }
+    ).chrome;
+
+    return await chromeApi.runtime.sendMessage({
+      type: 'transitstay:region-pack:get-active',
+    });
+  }) as { id?: string; lines?: unknown[] } | null;
+}
+
+async function clearRegionPack(popup: Page): Promise<void> {
+  await popup.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-region-packs', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('active-region-pack');
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('active-region-pack', 'readwrite');
+      tx.objectStore('active-region-pack').delete('active');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  });
 }
 
 async function enableOverlay(): Promise<Page> {
@@ -440,6 +725,7 @@ async function enableOverlay(): Promise<Page> {
 
 async function enableLiveOverlay(): Promise<Page> {
   const popup = await openPopup();
+  await grantHostAccess(regionPackOrigin);
 
   await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
   await expect(popup.getByRole('status')).toHaveText(
@@ -465,6 +751,7 @@ async function selectTransitLine(name: string): Promise<void> {
 
 async function grantFixtureAccess(): Promise<void> {
   await grantHostAccess(`${fixtureUrl}/*`);
+  await grantHostAccess(regionPackOrigin);
 }
 
 async function grantHostAccess(host: string): Promise<void> {

@@ -2,6 +2,7 @@ import {
   ACTIVATE_TRANSIT_OVERLAY,
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_FIXTURE_ORIGIN,
+  FICTIONAL_REGION_PACK_ORIGIN,
   IMMOBILIENSCOUT24_ORIGIN,
   type ActivationResult,
   type TransitStayMessage,
@@ -19,6 +20,7 @@ if (!status) {
 }
 
 const statusElement = status;
+document.body.dataset.transitstayPopupReady = 'true';
 
 enableButton.addEventListener('click', async () => {
   await enableTarget({
@@ -76,27 +78,27 @@ async function enableTarget({
   target: TransitStayTarget;
 }): Promise<void> {
   setBusy(true);
+  statusElement.textContent = `TransitStay is enabling ${successNoun}.`;
 
   try {
-    const granted = await browser.permissions.request({ origins: [origin] });
+    const granted = await ensureOriginsGranted([
+      origin,
+      FICTIONAL_REGION_PACK_ORIGIN,
+    ]);
 
     if (!granted) {
       statusElement.textContent = deniedText;
       return;
     }
 
-    const result = await browser.runtime.sendMessage<
-      TransitStayMessage,
-      ActivationResult
-    >({ type: ACTIVATE_TRANSIT_OVERLAY, target });
+    const result = await activateTarget(target);
 
     if (result.activatedTabs === 0) {
       statusElement.textContent = emptyText;
       return;
     }
 
-    const noun = result.activatedTabs === 1 ? 'tab' : 'tabs';
-    statusElement.textContent = `Transit Overlay enabled on ${result.activatedTabs} ${successNoun} ${noun}.`;
+    setActivationSuccess(result, successNoun);
   } catch {
     statusElement.textContent =
       target === 'fixture'
@@ -105,6 +107,39 @@ async function enableTarget({
   } finally {
     setBusy(false);
   }
+}
+
+async function activateTarget(
+  target: TransitStayTarget,
+): Promise<ActivationResult> {
+  return await browser.runtime.sendMessage<TransitStayMessage, ActivationResult>({
+    type: ACTIVATE_TRANSIT_OVERLAY,
+    target,
+  });
+}
+
+function setActivationSuccess(
+  result: ActivationResult,
+  successNoun: string,
+): void {
+  const noun = result.activatedTabs === 1 ? 'tab' : 'tabs';
+  statusElement.textContent = `Transit Overlay enabled on ${result.activatedTabs} ${successNoun} ${noun}.`;
+}
+
+async function ensureOriginsGranted(origins: string[]): Promise<boolean> {
+  const missingOrigins: string[] = [];
+  for (const origin of origins) {
+    const granted = await browser.permissions.contains({ origins: [origin] });
+    if (!granted) {
+      missingOrigins.push(origin);
+    }
+  }
+
+  if (missingOrigins.length === 0) {
+    return true;
+  }
+
+  return await browser.permissions.request({ origins: missingOrigins });
 }
 
 async function disableTarget({
@@ -125,7 +160,9 @@ async function disableTarget({
       type: DEACTIVATE_TRANSIT_OVERLAY,
       target,
     });
-    await browser.permissions.remove({ origins: [origin] });
+    await browser.permissions.remove({
+      origins: [origin, FICTIONAL_REGION_PACK_ORIGIN],
+    });
     statusElement.textContent = successText;
   } catch {
     statusElement.textContent = failureText;

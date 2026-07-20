@@ -55,21 +55,51 @@ node tests/fixtures/serve.mjs
 
 Open <http://127.0.0.1:47831> in Chrome, select the TransitStay toolbar icon,
 and choose **Enable on fictional fixture**. Chrome asks for access to exactly
-`http://127.0.0.1:47831/*`. After approval, the persistent Transit Overlay
-panel appears without changing the fixture's map or controls.
+`http://127.0.0.1:47831/*` and the exact Region Pack origin
+`https://static.transitstay.test/*`. After approval, the persistent Transit
+Overlay panel appears without changing the fixture's map or controls.
 
 This alpha fixture uses wholly fictional Transit Lines and stops. The panel can
 filter the fictional catalogue by Transit Mode and explicitly select up to four
 Transit Lines for display. It contains no production coordinates, portal data,
 analytics, or network retrieval.
 
+The fixture installs one signed Region Pack from the deterministic static HTTPS
+origin `https://static.transitstay.test/region-packs/fictional-northstar/v1/`.
+Automated tests route that origin to `tests/fixtures/region-pack/`; production
+runtime never ships the private signing key. All identifiers, corridors, and
+coordinates in that pack are fictional and use a test-only 0-100 coordinate
+space.
+
+## Region Pack contract
+
+Region Pack activation is fail-closed. The background service worker fetches
+and verifies the manifest, catalogue, and MVT tiles before committing anything
+to IndexedDB. The content script receives only the active decoded catalogue and
+features.
+
+- Manifest: canonical JSON, schema version `1`, at most 8192 bytes, signed over
+  the canonical manifest without its `signature` field.
+- Signature: `ECDSA-P256-SHA256`; `keyId` selects a bundled P-256 public key.
+- Catalogue: JSON media type `application/vnd.transitstay.catalogue+json`,
+  schema version `1`, at most 16384 bytes. Each Transit Line has `id`, `mode`,
+  `label`, `corridor`, and `#rrggbb` `color`.
+- Tiles: MVT 2.1 media type `application/vnd.mapbox-vector-tile`, at most 32768
+  bytes each. `routes.mvt` contains a `routes` layer with LineString features
+  keyed by `line_id`; `stops.mvt` contains a `stops` layer with Point features
+  keyed by `line_id` and `stop_id`.
+- Activation order: compatibility, signature, declared SHA-256 hashes, declared
+  byte sizes, JSON schemas, MVT version, layer names, and feature schemas all
+  pass before the IndexedDB transaction replaces the active pack.
+
 ## Exercise ImmobilienScout24 manually
 
 Open a desktop ImmobilienScout24 search-results map tab on
 <https://www.immobilienscout24.de>. Select the TransitStay toolbar icon and
 choose **Enable on ImmobilienScout24**. Chrome asks for access to exactly
-`https://www.immobilienscout24.de/*`; the extension does not request broad
-host access at install time.
+`https://www.immobilienscout24.de/*` and the exact Region Pack origin
+`https://static.transitstay.test/*`; the extension does not request broad host
+access at install time.
 
 The live adapter runs in the isolated extension world. It derives a minimal
 Property Map State from DOM geometry only: the visible map rectangle, visible
@@ -98,9 +128,11 @@ To disable or remove the extension itself:
 2. Find TransitStay.
 3. Turn its toggle off, or select **Remove** and confirm.
 
-All state in this slice is volatile. Disabling, removing, reloading, closing,
-or navigating away from the fixture removes extension-owned state and leaves
-the host page functional.
+Overlay and Property Map State in this slice is volatile. The verified active
+Region Pack is persistent in extension-owned IndexedDB until it is replaced or
+the extension storage is cleared. Disabling, removing, reloading, closing, or
+navigating away from the fixture removes extension-owned overlay state and
+leaves the host page functional.
 
 ## Verify
 
@@ -114,15 +146,16 @@ npm test
 The smoke suite builds the unpacked extension, launches Playwright's
 extension-capable Chromium, and verifies packaging, activation, host
 non-interference, teardown, failure isolation, and the public governance
-baseline. Playwright pre-grants the already-declared exact fixture origin in
-its disposable browser profile because browser-chrome permission prompts are
-outside page automation; the production popup still performs the real
-optional-permission request.
+baseline. Playwright pre-grants already-declared exact origins in its
+disposable browser profile when browser-chrome permission prompts are outside
+page automation; the production popup still performs the real
+optional-permission request for the page origin and Region Pack origin.
 
 ## Architecture boundary
 
-- `entrypoints/background.ts` owns activation and teardown through WXT's
-  browser-neutral `browser` API.
+- `entrypoints/background.ts` owns activation, teardown, Region Pack fetch,
+  signature verification, parsing, MVT decoding, and the atomic IndexedDB
+  commit through WXT's browser-neutral `browser` API.
 - `entrypoints/transit-overlay.ts` is a bundled script injected into the
   browser's isolated world only after optional exact-origin access is granted.
 - The content boundary validates the fixture or live map mount before creating
