@@ -15,7 +15,10 @@ const liveOrigin = 'https://www.immobilienscout24.de/*';
 const livePageUrl =
   'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
 const extensionPath = path.resolve('.output/chrome-mv3');
-const evidencePath = path.resolve('evidence/checkpoint-1-local.json');
+const evidencePath = path.resolve(
+  process.env.TRANSITSTAY_CHECKPOINT_EVIDENCE_PATH ??
+    'evidence/checkpoint-1-local.json',
+);
 const movementCycles = 20;
 
 let context: BrowserContext;
