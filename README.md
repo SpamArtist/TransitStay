@@ -57,8 +57,10 @@ and choose **Enable on fictional fixture**. Chrome asks for access to exactly
 `http://127.0.0.1:47831/*`. After approval, the persistent Transit Overlay
 panel appears without changing the fixture's map or controls.
 
-This is a walking skeleton. The panel contains no routes, stops, production
-coordinates, portal data, analytics, or network retrieval.
+This alpha fixture uses wholly fictional Transit Lines and stops. The panel can
+filter the fictional catalogue by Transit Mode and explicitly select up to four
+Transit Lines for display. It contains no production coordinates, portal data,
+analytics, or network retrieval.
 
 ## Disable or remove
 
