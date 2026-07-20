@@ -4,14 +4,14 @@
   "issue": 19,
   "recordedAt": "2026-07-20T05:25:00.026Z",
   "environment": {
-    "machine": "Piyushs-MacBook-Air.local",
-    "os": "Darwin 25.4.0 arm64",
+    "machine": "local Chrome Stable desktop",
+    "os": "Darwin arm64",
     "chromeVersion": "149.0.7827.55",
     "nodeVersion": "v24.13.0"
   },
   "extensionBuild": {
     "id": "dmhemfneiepfhdekhkaibmdaflkjkckp",
-    "path": "/Users/xbotpc/.codex/worktrees/182e/TransitStay/.output/chrome-mv3",
+    "path": ".output/chrome-mv3",
     "packageVersion": "0.1.0",
     "gitSha": "0ae0c6491920b833968032c4d1815b0cb0b7d79b"
   },

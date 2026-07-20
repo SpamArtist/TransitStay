@@ -66,6 +66,13 @@ Public TransitStay Core may include extension source, portal-neutral contracts,
 runtime validators, public verification keys, decoding and rendering behavior,
 and fixed fictional fixtures.
 
+Public extension-runtime acceptance evidence may be committed when it is needed
+to document alpha checkpoint decisions. Keep that evidence limited to observable
+Core behavior, public fictional fixtures, threshold results, and owner-approved
+limitations. Do not include hostnames, absolute local paths, process IDs,
+command-line needles, profile directories, property data, private pipeline
+metrics, ingestion diagnostics, reconciliation output, or signing material.
+
 ## Privacy and Portal Non-Interference
 
 Property-search data must remain on-device and volatile. Do not add analytics,
