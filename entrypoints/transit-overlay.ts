@@ -526,6 +526,7 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
   private isTornDown = false;
   private readonly resizeObserver: ResizeObserver;
   private readonly mutationObserver: MutationObserver;
+  private referenceMarkers: PropertyMapState['alignmentMarkers'] | undefined;
   private settleTimer = 0;
 
   constructor(readonly mapElement: HTMLElement) {
@@ -587,12 +588,20 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
       return;
     }
 
-    const rawState = readLivePropertyMapState(this.mapElement, movement);
+    const rawState = readLivePropertyMapState(
+      this.mapElement,
+      movement,
+      this.referenceMarkers,
+    );
     const state = validatePropertyMapState(rawState);
     if (!state) {
       this.dispatchEvent(new Event('invalid-state'));
       return;
     }
+
+    this.referenceMarkers ??= state.alignmentMarkers.map((marker) => ({
+      ...marker,
+    }));
 
     dispatchValidatedPropertyMapContract(this, state);
     if (state.movement !== 'settled') {
@@ -936,6 +945,7 @@ function findLiveMapElement(root: ParentNode): HTMLElement | undefined {
 function readLivePropertyMapState(
   mapElement: HTMLElement,
   movement: MovementLifecycle,
+  referenceMarkers: PropertyMapState['alignmentMarkers'] | undefined,
 ): PropertyMapState | undefined {
   const rect = mapElement.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) {
@@ -947,34 +957,25 @@ function readLivePropertyMapState(
     return;
   }
 
-  const averageMarker = markers.reduce(
-    (total, marker) => ({ x: total.x + marker.x, y: total.y + marker.y }),
-    { x: 0, y: 0 },
-  );
-  averageMarker.x /= markers.length;
-  averageMarker.y /= markers.length;
+  const transform = referenceMarkers
+    ? inferLiveMarkerTransform(referenceMarkers, markers, rect)
+    : initialLiveMarkerTransform(markers);
+  if (!transform) {
+    return;
+  }
 
-  const zoom = Math.max(
-    1,
-    Number(mapElement.dataset.transitstayLiveZoom) ||
-      readScaleFromTransform(getComputedStyle(mapElement).transform) ||
-      1,
-  );
-  const panX = Number(mapElement.dataset.transitstayLivePanX) || 50 - averageMarker.x;
-  const panY = Number(mapElement.dataset.transitstayLivePanY) || 50 - averageMarker.y;
-  const spanX = 100 / zoom;
-  const spanY = 100 / zoom;
-  const centerX = 50 + panX;
-  const centerY = 50 + panY;
+  const span = 100 / transform.scale;
+  const west = -transform.translateX / transform.scale;
+  const north = -transform.translateY / transform.scale;
 
   return {
     bounds: {
-      north: centerY - spanY / 2,
-      east: centerX + spanX / 2,
-      south: centerY + spanY / 2,
-      west: centerX - spanX / 2,
+      north,
+      east: west + span,
+      south: north + span,
+      west,
     },
-    zoom,
+    zoom: transform.scale,
     dimensions: { width: rect.width, height: rect.height },
     movement,
     alignmentMarkers: markers,
@@ -990,7 +991,7 @@ function readLiveAlignmentMarkers(
     mapElement.querySelectorAll(liveMarkerSelectors),
   ).filter((element): element is HTMLElement => element instanceof HTMLElement);
 
-  return markerElements.flatMap((markerElement, index) => {
+  return markerElements.flatMap((markerElement) => {
     const rect = markerElement.getBoundingClientRect();
     if (
       rect.width <= 0 ||
@@ -1005,7 +1006,7 @@ function readLiveAlignmentMarkers(
 
     return [
       {
-        id: `live-property-marker-${index}`,
+        id: `live-property-marker-${stableDomPath(mapElement, markerElement)}`,
         x: round(((rect.left + rect.width / 2 - mapRect.left) / mapRect.width) * 100),
         y: round(((rect.top + rect.height / 2 - mapRect.top) / mapRect.height) * 100),
       },
@@ -1013,14 +1014,116 @@ function readLiveAlignmentMarkers(
   });
 }
 
-function readScaleFromTransform(transform: string): number | undefined {
-  if (transform === 'none') {
+function initialLiveMarkerTransform(
+  markers: PropertyMapState['alignmentMarkers'],
+): { scale: number; translateX: number; translateY: number } | undefined {
+  return hasNonCoincidentMarkers(markers)
+    ? { scale: 1, translateX: 0, translateY: 0 }
+    : undefined;
+}
+
+function inferLiveMarkerTransform(
+  referenceMarkers: PropertyMapState['alignmentMarkers'],
+  currentMarkers: PropertyMapState['alignmentMarkers'],
+  mapRect: DOMRect,
+): { scale: number; translateX: number; translateY: number } | undefined {
+  // The isolated live adapter cannot read portal map internals. It treats the
+  // first stable marker frame as a local reference plane, then accepts later
+  // frames only when shared marker DOM positions support one uniform transform.
+  const currentById = new Map(currentMarkers.map((marker) => [marker.id, marker]));
+  const pairs = referenceMarkers.flatMap((reference) => {
+    const current = currentById.get(reference.id);
+    return current ? [{ reference, current }] : [];
+  });
+  if (pairs.length < 2 || !hasNonCoincidentMarkers(pairs.map(({ reference }) => reference))) {
     return;
   }
 
-  const match = transform.match(/matrix\(([^,]+),/);
-  const scale = match ? Number(match[1]) : undefined;
-  return scale && Number.isFinite(scale) && scale > 0 ? scale : undefined;
+  const referenceCentroid = centroid(pairs.map(({ reference }) => reference));
+  const currentCentroid = centroid(pairs.map(({ current }) => current));
+  let numerator = 0;
+  let denominator = 0;
+  for (const { reference, current } of pairs) {
+    const referenceDelta = {
+      x: reference.x - referenceCentroid.x,
+      y: reference.y - referenceCentroid.y,
+    };
+    const currentDelta = {
+      x: current.x - currentCentroid.x,
+      y: current.y - currentCentroid.y,
+    };
+    numerator +=
+      referenceDelta.x * currentDelta.x + referenceDelta.y * currentDelta.y;
+    denominator += referenceDelta.x ** 2 + referenceDelta.y ** 2;
+  }
+
+  if (denominator <= 0) {
+    return;
+  }
+  const scale = numerator / denominator;
+  if (!Number.isFinite(scale) || scale <= 0) {
+    return;
+  }
+
+  const translateX = currentCentroid.x - scale * referenceCentroid.x;
+  const translateY = currentCentroid.y - scale * referenceCentroid.y;
+  const maxResidualPx = Math.max(
+    ...pairs.map(({ reference, current }) => {
+      const predicted = {
+        x: scale * reference.x + translateX,
+        y: scale * reference.y + translateY,
+      };
+      return Math.hypot(
+        ((current.x - predicted.x) / 100) * mapRect.width,
+        ((current.y - predicted.y) / 100) * mapRect.height,
+      );
+    }),
+  );
+  if (maxResidualPx > 8) {
+    return;
+  }
+
+  return { scale, translateX, translateY };
+}
+
+function hasNonCoincidentMarkers(
+  markers: PropertyMapState['alignmentMarkers'],
+): boolean {
+  for (let first = 0; first < markers.length; first += 1) {
+    for (let second = first + 1; second < markers.length; second += 1) {
+      const a = markers[first];
+      const b = markers[second];
+      if (a && b && Math.hypot(a.x - b.x, a.y - b.y) > 0.01) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function centroid(markers: PropertyMapState['alignmentMarkers']): ProjectedPoint {
+  const total = markers.reduce(
+    (sum, marker) => ({ x: sum.x + marker.x, y: sum.y + marker.y }),
+    { x: 0, y: 0 },
+  );
+  return {
+    x: total.x / markers.length,
+    y: total.y / markers.length,
+  };
+}
+
+function stableDomPath(root: HTMLElement, element: HTMLElement): string {
+  const indices: number[] = [];
+  let current: Element | null = element;
+  while (current && current !== root) {
+    const parent: HTMLElement | null = current.parentElement;
+    if (!parent) {
+      return 'detached';
+    }
+    indices.push(Array.from(parent.children).indexOf(current));
+    current = parent;
+  }
+  return indices.reverse().join('-');
 }
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {

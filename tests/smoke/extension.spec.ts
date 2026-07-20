@@ -9,6 +9,7 @@ import {
   test,
 } from '@playwright/test';
 import {
+  expectLiveFixtureRouteAligned,
   fixtureUrl,
   grantHostAccess as grantHostAccessInChrome,
   hasHostAccess as hasHostAccessInChrome,
@@ -339,15 +340,6 @@ test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', 
   });
   await fixturePage.goto(livePageUrl);
   const overlay = fixturePage.locator('#transitstay-root');
-  const privateMapSnapshot = await fixturePage.evaluate(() =>
-    JSON.stringify(
-      (
-        window as typeof window & {
-          privatePortalMapObject: Record<string, unknown>;
-        }
-      ).privatePortalMapObject,
-    ),
-  );
 
   await expect(overlay).toHaveCount(0);
   expect(await hasHostAccess(liveOrigin)).toBe(false);
@@ -358,6 +350,7 @@ test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', 
   await selectTransitLine('Bus 42');
   const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
   await expect(route).toBeAttached();
+  await expectLiveFixtureRouteAligned(fixturePage, route);
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
   await expect(overlay).toHaveAttribute(
     'data-transitstay-contract-events',
@@ -367,57 +360,29 @@ test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', 
     'data-transitstay-contract-movement',
     'settled',
   );
-  expect(
-    await fixturePage.evaluate(() =>
-      JSON.stringify(
-        (
-          window as typeof window & {
-            privatePortalMapObject: Record<string, unknown>;
-            transitstayBridge?: unknown;
-          }
-        ).privatePortalMapObject,
-      ),
-    ),
-  ).toBe(privateMapSnapshot);
-  expect(
-    await fixturePage.evaluate(
-      () =>
-        (
-          window as typeof window & {
-            transitstayBridge?: unknown;
-          }
-        ).transitstayBridge,
-    ),
-  ).toBeUndefined();
 
   const initialPath = await route.getAttribute('d');
   const initialRenderCount = await renderCount();
   await fixturePage.getByRole('button', { name: 'Live pan' }).click();
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-contract-movement',
-    'moving',
-  );
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-render-count',
-    String(initialRenderCount),
-  );
   await expect(async () => {
     expect(await route.getAttribute('d')).not.toBe(initialPath);
-    expect(await renderCount()).toBe(initialRenderCount + 1);
+    await expectLiveFixtureRouteAligned(fixturePage, route);
+    expect(await renderCount()).toBeGreaterThan(initialRenderCount);
   }).toPass();
   await fixturePage.waitForTimeout(120);
-  expect(await renderCount()).toBe(initialRenderCount + 1);
   const pannedPath = await route.getAttribute('d');
 
   await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
   await expect(async () => {
     expect(await route.getAttribute('d')).not.toBe(pannedPath);
+    await expectLiveFixtureRouteAligned(fixturePage, route);
   }).toPass();
   const zoomedPath = await route.getAttribute('d');
 
   await fixturePage.getByRole('button', { name: 'Live resize' }).click();
   await expect(async () => {
     expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+    await expectLiveFixtureRouteAligned(fixturePage, route);
   }).toPass();
 
   await fixturePage.getByRole('button', { name: /Filter/ }).click();

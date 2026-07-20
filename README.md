@@ -102,13 +102,17 @@ choose **Enable on ImmobilienScout24**. Chrome asks for access to exactly
 access at install time.
 
 The live adapter runs in the isolated extension world. It derives a minimal
-Property Map State from DOM geometry only: the visible map rectangle, visible
-property-marker positions, dimensions, and resize or interaction lifecycle
-signals. It does not read listing text, addresses, account data, user input, or
-retain a private portal JavaScript map object. No main-world bridge is used in
-this slice. If the map shape, marker shape, navigation, teardown, or the
-validated state contract changes, TransitStay removes or clears only its own
-overlay state and leaves the portal usable.
+Property Map State from DOM geometry only: the visible map rectangle, stable
+visible marker element positions, dimensions, and resize or interaction
+lifecycle signals. The first settled marker frame becomes a local reference
+plane; later frames must include at least two shared, non-coincident markers
+whose positions support one uniform scale and translation. If that observable
+evidence is missing or degenerate, TransitStay fails closed instead of
+synthesizing bounds or zoom. It does not read listing text, addresses, account
+data, user input, or retain a private portal JavaScript map object. No
+main-world bridge is used in this slice. If the map shape, marker shape,
+navigation, teardown, or the validated state contract changes, TransitStay
+removes or clears only its own overlay state and leaves the portal usable.
 
 Only fictional Transit Lines render in this build. The automated browser suite
 uses a deterministic local ImmobilienScout24-shaped fixture because reliable

@@ -1,6 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { expect, type BrowserContext, type Page, type Route } from '@playwright/test';
+import {
+  expect,
+  type BrowserContext,
+  type Locator,
+  type Page,
+  type Route,
+} from '@playwright/test';
 
 export const fixtureUrl = 'http://127.0.0.1:47831';
 export const regionPackOrigin = 'https://static.transitstay.test/*';
@@ -327,5 +333,100 @@ export async function resetRegionPackStorageForTestSetup(
       tx.onabort = () => reject(tx.error);
     });
     db.close();
+  });
+}
+
+export async function expectLiveFixtureRouteAligned(
+  page: Page,
+  route: Locator,
+): Promise<void> {
+  const errorPx = await liveFixtureRoutePointErrorPx(
+    page,
+    await route.getAttribute('d'),
+  );
+  expect(errorPx).toBeLessThanOrEqual(2);
+}
+
+export async function liveFixtureRoutePointErrorPx(
+  page: Page,
+  pathData: string | null,
+): Promise<number> {
+  const actual = firstRoutePoint(pathData);
+  const expected = await expectedLiveFixtureRoutePoint(page);
+  return Math.hypot(actual.x - expected.x, actual.y - expected.y);
+}
+
+function firstRoutePoint(pathData: string | null): { x: number; y: number } {
+  const values = pathData
+    ?.match(/-?\d+(?:\.\d+)?/g)
+    ?.map((value) => Number(value));
+  if (!values || values.length < 2 || values[0] === undefined || values[1] === undefined) {
+    throw new Error('Transit route path does not contain a projected point');
+  }
+  return { x: values[0], y: values[1] };
+}
+
+async function expectedLiveFixtureRoutePoint(
+  page: Page,
+): Promise<{ x: number; y: number }> {
+  return await page.evaluate(() => {
+    const map = document.querySelector('[data-transitstay-live-fixture="immobilienscout24"]');
+    if (!(map instanceof HTMLElement)) {
+      throw new Error('Live fixture map is missing');
+    }
+    const rect = map.getBoundingClientRect();
+    const markers = ['Immobilie A', 'Immobilie B'].map((label) => {
+      const marker = map.querySelector(`[aria-label="${label}"]`);
+      if (!(marker instanceof HTMLElement)) {
+        throw new Error(`Live fixture marker ${label} is missing`);
+      }
+      const markerRect = marker.getBoundingClientRect();
+      return {
+        x: ((markerRect.left + markerRect.width / 2 - rect.left) / rect.width) * 100,
+        y: ((markerRect.top + markerRect.height / 2 - rect.top) / rect.height) * 100,
+      };
+    });
+    const [markerA, markerB] = markers;
+    if (!markerA || !markerB) {
+      throw new Error('Live fixture markers are missing');
+    }
+    const [referenceA, referenceB] = [
+      { x: 42, y: 50 },
+      { x: 62, y: 56 },
+    ] as const;
+    const referenceCentroid = {
+      x: (referenceA.x + referenceB.x) / 2,
+      y: (referenceA.y + referenceB.y) / 2,
+    };
+    const markerCentroid = {
+      x: (markerA.x + markerB.x) / 2,
+      y: (markerA.y + markerB.y) / 2,
+    };
+    const referenceDelta = {
+      x: referenceB.x - referenceA.x,
+      y: referenceB.y - referenceA.y,
+    };
+    const markerDelta = {
+      x: markerB.x - markerA.x,
+      y: markerB.y - markerA.y,
+    };
+    const scale =
+      (referenceDelta.x * markerDelta.x + referenceDelta.y * markerDelta.y) /
+      (referenceDelta.x ** 2 + referenceDelta.y ** 2);
+    const translateX = markerCentroid.x - scale * referenceCentroid.x;
+    const translateY = markerCentroid.y - scale * referenceCentroid.y;
+    const routePoint = { x: 18, y: 74 };
+    return {
+      x:
+        Math.round(
+          (rect.left + ((scale * routePoint.x + translateX) / 100) * rect.width) *
+            100,
+        ) / 100,
+      y:
+        Math.round(
+          (rect.top + ((scale * routePoint.y + translateY) / 100) * rect.height) *
+            100,
+        ) / 100,
+    };
   });
 }

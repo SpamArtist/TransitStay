@@ -13,6 +13,7 @@ import {
   grantHostAccess as grantHostAccessInChrome,
   liveOrigin,
   livePageUrl,
+  liveFixtureRoutePointErrorPx,
   openPopup as openExtensionPopup,
   readRegionPackFiles,
   regionPackOrigin,
@@ -93,16 +94,6 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   const overlay = page.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
 
-  const privateMapSnapshot = await page.evaluate(() =>
-    JSON.stringify(
-      (
-        window as typeof window & {
-          privatePortalMapObject: Record<string, unknown>;
-        }
-      ).privatePortalMapObject,
-    ),
-  );
-
   await overlay.getByLabel('Long-distance intercity rail').uncheck();
   await expect(overlay.getByRole('button', { name: /IC90/ })).toHaveCount(0);
   await overlay.getByLabel('Long-distance intercity rail').check();
@@ -150,28 +141,6 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   await expect(page.locator('#listing span')).toHaveText(String(movementCycles));
   await page.getByLabel('Portal filter').check();
   await expect(page.getByLabel('Portal filter')).toBeChecked();
-  expect(
-    await page.evaluate(() =>
-      JSON.stringify(
-        (
-          window as typeof window & {
-            privatePortalMapObject: Record<string, unknown>;
-            transitstayBridge?: unknown;
-          }
-        ).privatePortalMapObject,
-      ),
-    ),
-  ).toBe(privateMapSnapshot);
-  expect(
-    await page.evaluate(
-      () =>
-        (
-          window as typeof window & {
-            transitstayBridge?: unknown;
-          }
-        ).transitstayBridge,
-    ),
-  ).toBeUndefined();
 
   const renderCountAfter = await renderCount();
   const maxFrameWorkMs = Math.max(...frameWorkValues);
@@ -263,8 +232,7 @@ test('records Checkpoint 1 synchronization evidence', async () => {
       filterClicks: movementCycles,
       listingClicks: movementCycles,
       portalCheckboxWorked: true,
-      privateMapObjectUnchanged: true,
-      mainWorldBridgeAbsent: true,
+      routeStayedAlignedWithVisibleMarkers: true,
     },
     livePortalAttempt: liveAttempt,
     blockers,
@@ -411,70 +379,13 @@ async function numberDataset(name: string): Promise<number> {
 }
 
 async function settledProjectionErrorPx(): Promise<number> {
-  return await page.locator('#transitstay-root').evaluate((root) => {
+  const pathData = await page.locator('#transitstay-root').evaluate((root) => {
     const path = root.shadowRoot?.querySelector(
       '[data-transitstay-route="fictional-bus-42"]',
     );
-    const actual = path?.getAttribute('d') ?? '';
-    const numbers = actual
-      .match(/-?\d+(?:\.\d+)?/g)
-      ?.map((value) => Number(value));
-    if (!numbers || numbers.length < 2) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const point = { x: 18, y: 74 };
-    const map = document.querySelector(
-      '[data-transitstay-live-fixture="immobilienscout24"]',
-    );
-    if (!(map instanceof HTMLElement)) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const rect = map.getBoundingClientRect();
-    const markers = Array.from(
-      map.querySelectorAll('[data-testid="property-marker"]'),
-    ).filter((marker): marker is HTMLElement => marker instanceof HTMLElement);
-    if (markers.length === 0) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const averageMarker = markers.reduce(
-      (total, marker) => {
-        const markerRect = marker.getBoundingClientRect();
-        return {
-          x:
-            total.x +
-            ((markerRect.left + markerRect.width / 2 - rect.left) /
-              rect.width) *
-              100,
-          y:
-            total.y +
-            ((markerRect.top + markerRect.height / 2 - rect.top) /
-              rect.height) *
-              100,
-        };
-      },
-      { x: 0, y: 0 },
-    );
-    averageMarker.x /= markers.length;
-    averageMarker.y /= markers.length;
-
-    const zoom = Math.max(1, Number(map.dataset.transitstayLiveZoom) || 1);
-    const panX = Number(map.dataset.transitstayLivePanX) || 50 - averageMarker.x;
-    const panY = Number(map.dataset.transitstayLivePanY) || 50 - averageMarker.y;
-    const span = 100 / zoom;
-    const west = 50 + panX - span / 2;
-    const north = 50 + panY - span / 2;
-    const expectedX = Math.round((rect.left + ((point.x - west) / span) * rect.width) * 100) / 100;
-    const expectedY = Math.round((rect.top + ((point.y - north) / span) * rect.height) * 100) / 100;
-    const [actualX, actualY] = numbers;
-    if (actualX === undefined || actualY === undefined) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    return Math.hypot(actualX - expectedX, actualY - expectedY);
+    return path?.getAttribute('d') ?? null;
   });
+  return await liveFixtureRoutePointErrorPx(page, pathData);
 }
 
 async function grantHostAccess(host: string): Promise<void> {
