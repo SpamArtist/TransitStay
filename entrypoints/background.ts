@@ -3,10 +3,12 @@ import {
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_FIXTURE_ORIGIN,
   GET_TRANSIT_OVERLAY_STATUS,
+  IMMOBILIENSCOUT24_ORIGIN,
   isTransitStayMessage,
   type ActivationResult,
   type TransitOverlayStatus,
   type TransitStayMessage,
+  type TransitStayTarget,
 } from '../src/extension-messages';
 
 const contentScriptPath = '/transit-overlay.js';
@@ -24,18 +26,20 @@ export default defineBackground(() => {
       }
 
       if (message.type === ACTIVATE_TRANSIT_OVERLAY) {
-        return activateOnFixtureTabs();
+        return activateOnTargetTabs(message.target ?? 'fixture');
       }
 
       if (message.type === DEACTIVATE_TRANSIT_OVERLAY) {
-        return deactivateOnFixtureTabs();
+        return deactivateOnTargetTabs(message.target ?? 'fixture');
       }
     },
   );
 });
 
-async function activateOnFixtureTabs(): Promise<ActivationResult> {
-  const tabs = await browser.tabs.query({ url: FICTIONAL_FIXTURE_ORIGIN });
+async function activateOnTargetTabs(
+  target: TransitStayTarget,
+): Promise<ActivationResult> {
+  const tabs = await browser.tabs.query({ url: originForTarget(target) });
   const tabIds = tabs.flatMap(({ id }) => (id === undefined ? [] : [id]));
 
   const injectionResults = await Promise.allSettled(
@@ -66,8 +70,10 @@ async function activateOnFixtureTabs(): Promise<ActivationResult> {
   };
 }
 
-async function deactivateOnFixtureTabs(): Promise<ActivationResult> {
-  const tabs = await browser.tabs.query({ url: FICTIONAL_FIXTURE_ORIGIN });
+async function deactivateOnTargetTabs(
+  target: TransitStayTarget,
+): Promise<ActivationResult> {
+  const tabs = await browser.tabs.query({ url: originForTarget(target) });
   const results = await Promise.allSettled(
     tabs.flatMap(({ id }) =>
       id === undefined
@@ -83,4 +89,10 @@ async function deactivateOnFixtureTabs(): Promise<ActivationResult> {
   return {
     activatedTabs: results.filter(({ status }) => status === 'fulfilled').length,
   };
+}
+
+function originForTarget(target: TransitStayTarget): string {
+  return target === 'immobilienscout24'
+    ? IMMOBILIENSCOUT24_ORIGIN
+    : FICTIONAL_FIXTURE_ORIGIN;
 }

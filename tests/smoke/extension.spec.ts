@@ -56,7 +56,7 @@ test('installs, activates, and tears down without interfering with the host', as
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
   await expect(overlay.getByRole('heading', { name: 'Transit Overlay' })).toBeVisible();
-  await expect(overlay).toContainText('Fictional fixture active');
+  await expect(overlay).toContainText('Fictional Transit Lines active');
   await expect(overlay.getByLabel('Scheduled bus')).toBeVisible();
   await expect(overlay.getByLabel('Long-distance intercity rail')).toBeVisible();
   await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
@@ -163,6 +163,51 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
     String(initialRenderCount + 3),
   );
   expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+});
+
+test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', async () => {
+  await fixturePage.goto(`${fixtureUrl}/immobilienscout24`);
+  const popup = await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Bus 42');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
+  await expect(route).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+
+  const initialPath = await route.getAttribute('d');
+  await fixturePage.getByRole('button', { name: 'Live pan' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(initialPath);
+  }).toPass();
+  const pannedPath = await route.getAttribute('d');
+
+  await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(pannedPath);
+  }).toPass();
+  const zoomedPath = await route.getAttribute('d');
+
+  await fixturePage.getByRole('button', { name: 'Live resize' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+  }).toPass();
+
+  await fixturePage.getByRole('button', { name: /Filter/ }).click();
+  await expect(fixturePage.locator('#filter span')).toHaveText('1');
+  await fixturePage.getByRole('button', { name: /Listing inspect/ }).click();
+  await expect(fixturePage.locator('#listing span')).toHaveText('1');
+  await fixturePage.getByLabel('Portal filter').check();
+  await expect(fixturePage.getByLabel('Portal filter')).toBeChecked();
+  await fixturePage.getByRole('link', { name: 'Navigation link' }).click();
+  await expect(fixturePage).toHaveURL(/#details$/);
+
+  await fixturePage.getByRole('button', { name: 'Remove live map' }).click();
+  await expect(overlay).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Filter/ }).click();
+  await expect(fixturePage.locator('#filter span')).toHaveText('2');
+
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
 });
 
 test('keeps transit features display-only and transparent to map pointer input', async () => {

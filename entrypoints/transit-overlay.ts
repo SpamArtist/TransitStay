@@ -1,12 +1,29 @@
 import {
   DEACTIVATE_TRANSIT_OVERLAY,
   GET_TRANSIT_OVERLAY_STATUS,
+  IMMOBILIENSCOUT24_ORIGIN,
   isTransitStayMessage,
 } from '../src/extension-messages';
 
 const rootId = 'transitstay-root';
 const fixtureSelector =
   '[data-property-map][data-transitstay-fixture="northstar-v1"]';
+const liveFixtureSelector =
+  '[data-property-map][data-transitstay-live-fixture="immobilienscout24"]';
+const liveMapSelectors = [
+  liveFixtureSelector,
+  '[data-testid*="map" i]',
+  '[aria-label*="karte" i]',
+  '[aria-label*="map" i]',
+  '[class*="map" i]',
+].join(',');
+const liveMarkerSelectors = [
+  '[data-transitstay-live-marker]',
+  '[data-testid*="marker" i]',
+  '[aria-label*="immobilie" i]',
+  '[aria-label*="property" i]',
+  '[class*="marker" i]',
+].join(',');
 const propertyMapStateEvent = 'transitstay:property-map-state';
 const requestPropertyMapStateEvent = 'transitstay:request-property-map-state';
 
@@ -39,6 +56,16 @@ interface PropertyMapState {
 interface ProjectedPoint {
   x: number;
   y: number;
+}
+
+interface PropertyMapStateSource {
+  readonly mapElement: HTMLElement;
+  addEventListener(
+    type: string,
+    listener: (event: Event) => void,
+  ): void;
+  requestState(): void;
+  teardown(): void;
 }
 
 type TransitMode =
@@ -164,13 +191,13 @@ export default defineUnlistedScript(() => {
     return;
   }
 
-  const map = document.querySelector(fixtureSelector);
-  if (!(map instanceof HTMLElement)) {
+  const source = createPropertyMapStateSource(window);
+  if (!source) {
     return;
   }
 
   let root: HTMLElement | undefined;
-  let adapter: PropertyMapAdapter | undefined;
+  let adapter: PropertyMapStateSource | undefined;
   let renderer: TransitOverlayRenderer | undefined;
   let observer: MutationObserver | undefined;
   let port: Browser.runtime.Port | undefined;
@@ -388,7 +415,7 @@ export default defineUnlistedScript(() => {
       <section class="panel">
         <p class="eyebrow">TransitStay</p>
         <h2>Transit Overlay</h2>
-        <p class="state"><span class="dot"></span>Fictional fixture active</p>
+        <p class="state"><span class="dot"></span>Fictional Transit Lines active</p>
         <p class="section-title">Transit Modes</p>
         <div class="mode-grid" data-transitstay-mode-list></div>
         <p class="section-title">Transit Lines</p>
@@ -416,13 +443,14 @@ export default defineUnlistedScript(() => {
     selection.addEventListener('selection-change', () => {
       renderer?.renderLatest();
     });
-    adapter = new PropertyMapAdapter(window, () => {
-      renderer?.failClosed();
-    });
+    adapter = source;
     adapter.addEventListener('settled-state', (event) => {
       if (event instanceof PropertyMapAdapterEvent) {
         renderer?.renderSettled(event.state);
       }
+    });
+    adapter.addEventListener('invalid-state', () => {
+      renderer?.failClosed();
     });
 
     browser.runtime.onMessage.addListener(handleRuntimeMessage);
@@ -432,7 +460,8 @@ export default defineUnlistedScript(() => {
     window.addEventListener('pagehide', teardown, { once: true });
 
     observer = new MutationObserver(() => {
-      if (!map.isConnected) {
+      if (!adapter?.mapElement.isConnected) {
+        renderer?.failClosed();
         teardown();
       }
     });
@@ -455,14 +484,33 @@ class PropertyMapAdapterEvent extends Event {
   }
 }
 
-class PropertyMapAdapter extends EventTarget {
+function createPropertyMapStateSource(
+  eventTarget: Window,
+): PropertyMapStateSource | undefined {
+  const fixtureMap = document.querySelector(fixtureSelector);
+  if (fixtureMap instanceof HTMLElement) {
+    return new FixturePropertyMapStateSource(fixtureMap, eventTarget);
+  }
+
+  if (
+    eventTarget.location.origin === IMMOBILIENSCOUT24_ORIGIN.replace('/*', '') ||
+    document.querySelector(liveFixtureSelector)
+  ) {
+    const liveMap = findLiveMapElement(document);
+    if (liveMap) {
+      return new LiveImmobilienScout24MapStateSource(liveMap);
+    }
+  }
+}
+
+class FixturePropertyMapStateSource extends EventTarget {
   private isTornDown = false;
   private latestState: PropertyMapState | undefined;
   private renderFrame = 0;
 
   constructor(
+    readonly mapElement: HTMLElement,
     private readonly eventTarget: Window,
-    private readonly onInvalidState: () => void,
   ) {
     super();
     eventTarget.addEventListener(propertyMapStateEvent, this.handleState);
@@ -503,7 +551,7 @@ class PropertyMapAdapter extends EventTarget {
         cancelAnimationFrame(this.renderFrame);
         this.renderFrame = 0;
       }
-      this.onInvalidState();
+      this.dispatchEvent(new Event('invalid-state'));
       return;
     }
 
@@ -540,6 +588,88 @@ class PropertyMapAdapter extends EventTarget {
       }
     });
   };
+}
+
+class LiveImmobilienScout24MapStateSource extends EventTarget {
+  private isTornDown = false;
+  private readonly resizeObserver: ResizeObserver;
+  private readonly mutationObserver: MutationObserver;
+  private settleTimer = 0;
+
+  constructor(readonly mapElement: HTMLElement) {
+    super();
+    this.resizeObserver = new ResizeObserver(() => this.requestState());
+    this.resizeObserver.observe(mapElement);
+    this.mutationObserver = new MutationObserver(() => this.requestState());
+    this.mutationObserver.observe(mapElement, {
+      attributeFilter: [
+        'class',
+        'style',
+        'data-transitstay-live-pan-x',
+        'data-transitstay-live-pan-y',
+        'data-transitstay-live-zoom',
+      ],
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+    mapElement.addEventListener('pointerup', this.handleInteraction, true);
+    mapElement.addEventListener('wheel', this.handleInteraction, true);
+    window.addEventListener('resize', this.handleWindowResize);
+  }
+
+  requestState(): void {
+    this.emitState('settled');
+  }
+
+  teardown(): void {
+    if (this.isTornDown) {
+      return;
+    }
+
+    this.isTornDown = true;
+    this.resizeObserver.disconnect();
+    this.mutationObserver.disconnect();
+    this.mapElement.removeEventListener('pointerup', this.handleInteraction, true);
+    this.mapElement.removeEventListener('wheel', this.handleInteraction, true);
+    window.removeEventListener('resize', this.handleWindowResize);
+    if (this.settleTimer !== 0) {
+      window.clearTimeout(this.settleTimer);
+      this.settleTimer = 0;
+    }
+    this.dispatchEvent(new Event('teardown'));
+  }
+
+  private readonly handleInteraction = (): void => {
+    this.emitState('moving');
+    if (this.settleTimer !== 0) {
+      window.clearTimeout(this.settleTimer);
+    }
+    this.settleTimer = window.setTimeout(() => {
+      this.settleTimer = 0;
+      this.emitState('settled');
+    }, 80);
+  };
+
+  private readonly handleWindowResize = (): void => {
+    this.requestState();
+  };
+
+  private emitState(movement: MovementLifecycle): void {
+    if (this.isTornDown || !this.mapElement.isConnected) {
+      this.dispatchEvent(new Event('invalid-state'));
+      return;
+    }
+
+    const rawState = readLivePropertyMapState(this.mapElement, movement);
+    const state = validatePropertyMapState(rawState);
+    if (!state) {
+      this.dispatchEvent(new Event('invalid-state'));
+      return;
+    }
+
+    this.dispatchEvent(new PropertyMapAdapterEvent('settled-state', state));
+  }
 }
 
 class TransitOverlayRenderer {
@@ -792,6 +922,107 @@ function validatePropertyMapState(candidate: unknown): PropertyMapState | undefi
   }
 
   return state;
+}
+
+function findLiveMapElement(root: ParentNode): HTMLElement | undefined {
+  const candidates = Array.from(root.querySelectorAll(liveMapSelectors)).filter(
+    (element): element is HTMLElement => element instanceof HTMLElement,
+  );
+
+  return candidates.find((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width >= 320 && rect.height >= 240 && element.isConnected;
+  });
+}
+
+function readLivePropertyMapState(
+  mapElement: HTMLElement,
+  movement: MovementLifecycle,
+): PropertyMapState | undefined {
+  const rect = mapElement.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
+    return;
+  }
+
+  const markers = readLiveAlignmentMarkers(mapElement, rect);
+  if (markers.length === 0) {
+    return;
+  }
+
+  const averageMarker = markers.reduce(
+    (total, marker) => ({ x: total.x + marker.x, y: total.y + marker.y }),
+    { x: 0, y: 0 },
+  );
+  averageMarker.x /= markers.length;
+  averageMarker.y /= markers.length;
+
+  const zoom = Math.max(
+    1,
+    Number(mapElement.dataset.transitstayLiveZoom) ||
+      readScaleFromTransform(getComputedStyle(mapElement).transform) ||
+      1,
+  );
+  const panX = Number(mapElement.dataset.transitstayLivePanX) || 50 - averageMarker.x;
+  const panY = Number(mapElement.dataset.transitstayLivePanY) || 50 - averageMarker.y;
+  const spanX = 100 / zoom;
+  const spanY = 100 / zoom;
+  const centerX = 50 + panX;
+  const centerY = 50 + panY;
+
+  return {
+    bounds: {
+      north: centerY - spanY / 2,
+      east: centerX + spanX / 2,
+      south: centerY + spanY / 2,
+      west: centerX - spanX / 2,
+    },
+    zoom,
+    dimensions: { width: rect.width, height: rect.height },
+    movement,
+    alignmentMarkers: markers,
+    mountPoint: { x: rect.left, y: rect.top },
+  };
+}
+
+function readLiveAlignmentMarkers(
+  mapElement: HTMLElement,
+  mapRect: DOMRect,
+): PropertyMapState['alignmentMarkers'] {
+  const markerElements = Array.from(
+    mapElement.querySelectorAll(liveMarkerSelectors),
+  ).filter((element): element is HTMLElement => element instanceof HTMLElement);
+
+  return markerElements.flatMap((markerElement, index) => {
+    const rect = markerElement.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      rect.right < mapRect.left ||
+      rect.left > mapRect.right ||
+      rect.bottom < mapRect.top ||
+      rect.top > mapRect.bottom
+    ) {
+      return [];
+    }
+
+    return [
+      {
+        id: `live-property-marker-${index}`,
+        x: round(((rect.left + rect.width / 2 - mapRect.left) / mapRect.width) * 100),
+        y: round(((rect.top + rect.height / 2 - mapRect.top) / mapRect.height) * 100),
+      },
+    ];
+  });
+}
+
+function readScaleFromTransform(transform: string): number | undefined {
+  if (transform === 'none') {
+    return;
+  }
+
+  const match = transform.match(/matrix\(([^,]+),/);
+  const scale = match ? Number(match[1]) : undefined;
+  return scale && Number.isFinite(scale) && scale > 0 ? scale : undefined;
 }
 
 function readRecord(value: unknown): Record<string, unknown> | undefined {
