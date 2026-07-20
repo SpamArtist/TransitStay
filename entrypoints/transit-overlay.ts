@@ -693,6 +693,10 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
 
 class TransitOverlayRenderer {
   private renderCount = 0;
+  private renderFrame = 0;
+  private svgUpdatesThisFrame = 0;
+  private maxSvgUpdatesPerFrame = 0;
+  private maxFrameWorkMs = 0;
   private latestState: PropertyMapState | undefined;
 
   constructor(
@@ -707,11 +711,31 @@ class TransitOverlayRenderer {
   }
 
   renderLatest(): void {
+    if (this.renderFrame !== 0) {
+      return;
+    }
+
+    this.renderFrame = requestAnimationFrame(() => {
+      this.renderFrame = 0;
+      this.svgUpdatesThisFrame = 0;
+      this.renderNow();
+      this.maxSvgUpdatesPerFrame = Math.max(
+        this.maxSvgUpdatesPerFrame,
+        this.svgUpdatesThisFrame,
+      );
+      this.root.dataset.transitstayMaxSvgUpdatesPerFrame = String(
+        this.maxSvgUpdatesPerFrame,
+      );
+    });
+  }
+
+  private renderNow(): void {
     const state = this.latestState;
     if (!state) {
       return;
     }
 
+    const start = performance.now();
     this.mapLayer.setAttribute(
       'viewBox',
       `0 0 ${window.innerWidth} ${window.innerHeight}`,
@@ -721,8 +745,13 @@ class TransitOverlayRenderer {
       .map((line) => renderTransitLine(line, state))
       .join('');
     this.mapLayer.innerHTML = renderedLines;
+    this.svgUpdatesThisFrame += 1;
     this.renderCount += 1;
+    const frameWorkMs = round(performance.now() - start);
+    this.maxFrameWorkMs = Math.max(this.maxFrameWorkMs, frameWorkMs);
     this.root.dataset.transitstayRenderCount = String(this.renderCount);
+    this.root.dataset.transitstayLastFrameWorkMs = String(frameWorkMs);
+    this.root.dataset.transitstayMaxFrameWorkMs = String(this.maxFrameWorkMs);
     this.root.dataset.transitstayState = 'aligned';
     this.root.dataset.transitstayLastPath = Array.from(
       this.mapLayer.querySelectorAll('[data-transitstay-route]'),
@@ -738,6 +767,10 @@ class TransitOverlayRenderer {
   }
 
   teardown(): void {
+    if (this.renderFrame !== 0) {
+      cancelAnimationFrame(this.renderFrame);
+      this.renderFrame = 0;
+    }
     this.mapLayer.innerHTML = '';
     this.root.replaceChildren();
   }
