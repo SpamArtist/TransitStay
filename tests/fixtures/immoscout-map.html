@@ -83,7 +83,6 @@
         data-property-map
         data-testid="result-list-map"
         data-transitstay-live-fixture="immobilienscout24"
-        data-transitstay-live-zoom="1"
       >
         <button
           aria-label="Immobilie A"
@@ -100,16 +99,28 @@
       </section>
     </main>
     <script>
-      window.privatePortalMapObject = {
-        owner: 'portal',
-        retainedByTransitStay: false,
-        zoomSecret: 13,
-      };
       const map = document.querySelector('[data-testid="result-list-map"]');
+      const markers = Array.from(
+        document.querySelectorAll('[data-testid="property-marker"]'),
+      );
       const filterCount = document.querySelector('#filter span');
       const listingCount = document.querySelector('#listing span');
+      const baseMarkers = [
+        { x: 42, y: 50 },
+        { x: 62, y: 56 },
+      ];
       let pan = 0;
       let zoom = 1;
+
+      function renderMarkers() {
+        markers.forEach((marker, index) => {
+          const base = baseMarkers[index];
+          const x = 50 + (base.x - 50 - pan) * zoom;
+          const y = 50 + (base.y - 50 - pan / 4) * zoom;
+          marker.style.setProperty('--marker-left', `${x}%`);
+          marker.style.setProperty('--marker-top', `${y}%`);
+        });
+      }
 
       document.querySelector('#filter').addEventListener('click', () => {
         filterCount.textContent = String(Number(filterCount.textContent) + 1);
@@ -121,13 +132,13 @@
 
       document.querySelector('#pan-live').addEventListener('click', () => {
         pan = pan >= 16 ? 0 : pan + 8;
-        map.dataset.transitstayLivePanX = String(pan);
+        renderMarkers();
         map.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
       });
 
       document.querySelector('#zoom-live').addEventListener('click', () => {
-        zoom = zoom >= 2 ? 1 : zoom + 1;
-        map.dataset.transitstayLiveZoom = String(zoom);
+        zoom = zoom >= 2 ? 1 : zoom + 0.5;
+        renderMarkers();
         map.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
       });
 

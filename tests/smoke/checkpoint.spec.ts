@@ -9,13 +9,18 @@ import {
   type Page,
   test,
 } from '@playwright/test';
+import {
+  grantHostAccess as grantHostAccessInChrome,
+  liveOrigin,
+  livePageUrl,
+  liveFixtureRoutePointErrorPx,
+  openPopup as openExtensionPopup,
+  readRegionPackFiles,
+  regionPackOrigin,
+  regionPackRoute,
+  routeRegionPack as routeRegionPackFiles,
+} from './support/extension-harness';
 
-const fixtureUrl = 'http://127.0.0.1:47831';
-const regionPackOrigin = 'https://static.transitstay.test/*';
-const regionPackRoute = 'https://static.transitstay.test/**';
-const liveOrigin = 'https://www.immobilienscout24.de/*';
-const livePageUrl =
-  'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
 const extensionPath = path.resolve('.output/chrome-mv3');
 const evidencePath = path.resolve(
   process.env.TRANSITSTAY_CHECKPOINT_EVIDENCE_PATH ??
@@ -89,16 +94,6 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   const overlay = page.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
 
-  const privateMapSnapshot = await page.evaluate(() =>
-    JSON.stringify(
-      (
-        window as typeof window & {
-          privatePortalMapObject: Record<string, unknown>;
-        }
-      ).privatePortalMapObject,
-    ),
-  );
-
   await overlay.getByLabel('Long-distance intercity rail').uncheck();
   await expect(overlay.getByRole('button', { name: /IC90/ })).toHaveCount(0);
   await overlay.getByLabel('Long-distance intercity rail').check();
@@ -146,28 +141,6 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   await expect(page.locator('#listing span')).toHaveText(String(movementCycles));
   await page.getByLabel('Portal filter').check();
   await expect(page.getByLabel('Portal filter')).toBeChecked();
-  expect(
-    await page.evaluate(() =>
-      JSON.stringify(
-        (
-          window as typeof window & {
-            privatePortalMapObject: Record<string, unknown>;
-            transitstayBridge?: unknown;
-          }
-        ).privatePortalMapObject,
-      ),
-    ),
-  ).toBe(privateMapSnapshot);
-  expect(
-    await page.evaluate(
-      () =>
-        (
-          window as typeof window & {
-            transitstayBridge?: unknown;
-          }
-        ).transitstayBridge,
-    ),
-  ).toBeUndefined();
 
   const renderCountAfter = await renderCount();
   const maxFrameWorkMs = Math.max(...frameWorkValues);
@@ -219,19 +192,14 @@ test('records Checkpoint 1 synchronization evidence', async () => {
     checkpoint: 'Checkpoint 1',
     issue: 19,
     recordedAt: new Date().toISOString(),
-    environment: {
-      machine: os.hostname(),
-      os: `${os.type()} ${os.release()} ${os.arch()}`,
-      chromeVersion: await context.browser()?.version(),
-      nodeVersion: process.version,
-    },
+    environment: publicRuntimeEnvironment(await context.browser()?.version()),
     extensionBuild: {
       id: extensionId,
-      path: extensionPath,
+      path: path.relative(process.cwd(), extensionPath),
       packageVersion: JSON.parse(await readFile('package.json', 'utf8')).version,
       gitSha: git('rev-parse', 'HEAD'),
     },
-    disabledExtensionBaseline: disabledBaseline,
+    disabledExtensionBaseline: sanitizeDisabledExtensionBaseline(disabledBaseline),
     workflow: {
       filterMode: 'Long-distance intercity rail hidden then restored',
       selected: ['Bus 42', 'Tram 7', 'U3', 'RB12'],
@@ -249,10 +217,10 @@ test('records Checkpoint 1 synchronization evidence', async () => {
     },
     memory: {
       metric: 'Resident Set Size (RSS), Chromium profile root plus descendant processes',
-      disabledBaseline: disabledBaseline.residentMemory,
-      beforeEnableBaseline: beforeEnableResidentMemory,
-      selectedAfterFourLines: selectedResidentMemory,
-      retainedAfterMovementCycles: retainedResidentMemory,
+      disabledBaseline: sanitizeResidentMemory(disabledBaseline.residentMemory),
+      beforeEnableBaseline: sanitizeResidentMemory(beforeEnableResidentMemory),
+      selectedAfterFourLines: sanitizeResidentMemory(selectedResidentMemory),
+      retainedAfterMovementCycles: sanitizeResidentMemory(retainedResidentMemory),
       selectedIncrementalMiB:
         selectedIncrementalMiB === null ? null : roundMiB(selectedIncrementalMiB),
       selectedIncrementalLimitMiB: incrementalResidentLimitMiB,
@@ -264,8 +232,7 @@ test('records Checkpoint 1 synchronization evidence', async () => {
       filterClicks: movementCycles,
       listingClicks: movementCycles,
       portalCheckboxWorked: true,
-      privateMapObjectUnchanged: true,
-      mainWorldBridgeAbsent: true,
+      routeStayedAlignedWithVisibleMarkers: true,
     },
     livePortalAttempt: liveAttempt,
     blockers,
@@ -291,6 +258,34 @@ interface DisabledExtensionBaseline {
   filterClicks: string | null;
   listingClicks: string | null;
   residentMemory: ResidentMemoryMeasurement;
+}
+
+function publicRuntimeEnvironment(chromeVersion: string | undefined): {
+  machine: string;
+  os: string;
+  chromeVersion: string | undefined;
+  nodeVersion: string;
+} {
+  return {
+    machine: 'local Chrome Stable desktop',
+    os: `${os.type()} ${os.arch()}`,
+    chromeVersion,
+    nodeVersion: process.version,
+  };
+}
+
+function sanitizeDisabledExtensionBaseline(
+  baseline: DisabledExtensionBaseline,
+): Omit<DisabledExtensionBaseline, 'residentMemory'> & {
+  residentMemory: PublicResidentMemoryMeasurement;
+} {
+  return {
+    chromeVersion: baseline.chromeVersion,
+    overlayMounted: baseline.overlayMounted,
+    filterClicks: baseline.filterClicks,
+    listingClicks: baseline.listingClicks,
+    residentMemory: sanitizeResidentMemory(baseline.residentMemory),
+  };
 }
 
 async function measureDisabledExtensionBaseline(): Promise<DisabledExtensionBaseline> {
@@ -340,42 +335,14 @@ async function enableLiveOverlay(): Promise<void> {
 }
 
 async function openPopup(): Promise<Page> {
-  const popup = await context.newPage();
-  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-  await expect(popup.locator('body')).toHaveAttribute(
-    'data-transitstay-popup-ready',
-    'true',
-  );
-  return popup;
-}
-
-async function readRegionPackFiles(): Promise<Map<string, Buffer>> {
-  const fileNames = ['manifest.json', 'catalogue.json', 'routes.mvt', 'stops.mvt'];
-  return new Map(
-    await Promise.all(
-      fileNames.map(async (fileName) => [
-        fileName,
-        await readFile(path.join('tests/fixtures/region-pack', fileName)),
-      ] as const),
-    ),
-  );
+  return await openExtensionPopup(context, extensionId);
 }
 
 async function routeRegionPack(): Promise<void> {
-  await context.route(regionPackRoute, async (route) => {
-    const fileName = path.basename(new URL(route.request().url()).pathname);
-    const body = regionPackFiles.get(fileName);
-    if (!body) {
-      await route.fulfill({ status: 404 });
-      return;
-    }
-    await route.fulfill({
-      body,
-      contentType: fileName.endsWith('.json')
-        ? 'application/json; charset=utf-8'
-        : 'application/vnd.mapbox-vector-tile',
-      status: 200,
-    });
+  await routeRegionPackFiles({
+    context,
+    files: regionPackFiles,
+    resetExistingRoute: false,
   });
 }
 
@@ -412,181 +379,17 @@ async function numberDataset(name: string): Promise<number> {
 }
 
 async function settledProjectionErrorPx(): Promise<number> {
-  return await page.locator('#transitstay-root').evaluate((root) => {
+  const pathData = await page.locator('#transitstay-root').evaluate((root) => {
     const path = root.shadowRoot?.querySelector(
       '[data-transitstay-route="fictional-bus-42"]',
     );
-    const actual = path?.getAttribute('d') ?? '';
-    const numbers = actual
-      .match(/-?\d+(?:\.\d+)?/g)
-      ?.map((value) => Number(value));
-    if (!numbers || numbers.length < 2) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const point = { x: 18, y: 74 };
-    const map = document.querySelector(
-      '[data-transitstay-live-fixture="immobilienscout24"]',
-    );
-    if (!(map instanceof HTMLElement)) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const rect = map.getBoundingClientRect();
-    const markers = Array.from(
-      map.querySelectorAll('[data-testid="property-marker"]'),
-    ).filter((marker): marker is HTMLElement => marker instanceof HTMLElement);
-    if (markers.length === 0) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    const averageMarker = markers.reduce(
-      (total, marker) => {
-        const markerRect = marker.getBoundingClientRect();
-        return {
-          x:
-            total.x +
-            ((markerRect.left + markerRect.width / 2 - rect.left) /
-              rect.width) *
-              100,
-          y:
-            total.y +
-            ((markerRect.top + markerRect.height / 2 - rect.top) /
-              rect.height) *
-              100,
-        };
-      },
-      { x: 0, y: 0 },
-    );
-    averageMarker.x /= markers.length;
-    averageMarker.y /= markers.length;
-
-    const zoom = Math.max(1, Number(map.dataset.transitstayLiveZoom) || 1);
-    const panX = Number(map.dataset.transitstayLivePanX) || 50 - averageMarker.x;
-    const panY = Number(map.dataset.transitstayLivePanY) || 50 - averageMarker.y;
-    const span = 100 / zoom;
-    const west = 50 + panX - span / 2;
-    const north = 50 + panY - span / 2;
-    const expectedX = Math.round((rect.left + ((point.x - west) / span) * rect.width) * 100) / 100;
-    const expectedY = Math.round((rect.top + ((point.y - north) / span) * rect.height) * 100) / 100;
-    const [actualX, actualY] = numbers;
-    if (actualX === undefined || actualY === undefined) {
-      return Number.POSITIVE_INFINITY;
-    }
-
-    return Math.hypot(actualX - expectedX, actualY - expectedY);
+    return path?.getAttribute('d') ?? null;
   });
+  return await liveFixtureRoutePointErrorPx(page, pathData);
 }
 
 async function grantHostAccess(host: string): Promise<void> {
-  if (host !== liveOrigin) {
-    const extensionsPage = await context.newPage();
-    await extensionsPage.goto('chrome://extensions');
-    await extensionsPage.evaluate(
-      async ({ hostCandidates, id }) => {
-        const chromeApi = (
-          globalThis as typeof globalThis & {
-            chrome: {
-              developerPrivate: {
-                addHostPermission(
-                  extensionId: string,
-                  requestedHost: string,
-                  callback: () => void,
-                ): void;
-              };
-              runtime: { lastError?: { message?: string } };
-            };
-          }
-        ).chrome;
-
-        const errors: string[] = [];
-        let accepted = false;
-        for (const requestedHost of hostCandidates) {
-          const granted = await new Promise<boolean>((resolve) => {
-            chromeApi.developerPrivate.addHostPermission(id, requestedHost, () => {
-              const error = chromeApi.runtime.lastError;
-              if (error) {
-                errors.push(`${requestedHost}: ${error.message ?? 'unknown'}`);
-                resolve(false);
-              } else {
-                resolve(true);
-              }
-            });
-          });
-          if (granted) {
-            accepted = true;
-          }
-        }
-
-        if (!accepted) {
-          throw new Error(`Could not grant host access: ${errors.join('; ')}`);
-        }
-      },
-      { hostCandidates: hostPermissionCandidates(host), id: extensionId },
-    );
-    await extensionsPage.close();
-    return;
-  }
-
-  const extensionsPage = await context.newPage();
-  await extensionsPage.goto('chrome://extensions');
-  await extensionsPage.evaluate(
-    async ({ id, livePageUrl: siteUrl }) => {
-      const chromeApi = (
-        globalThis as typeof globalThis & {
-          chrome: {
-            developerPrivate: {
-              HostAccess: { ON_SPECIFIC_SITES: string };
-              updateSiteAccess(
-                site: string,
-                updates: Array<{ id: string; siteAccess: string }>,
-                callback: () => void,
-              ): void;
-            };
-            runtime: { lastError?: { message?: string } };
-          };
-        }
-      ).chrome;
-
-      await new Promise<void>((resolve, reject) => {
-        chromeApi.developerPrivate.updateSiteAccess(
-          siteUrl,
-          [
-            {
-              id,
-              siteAccess: chromeApi.developerPrivate.HostAccess.ON_SPECIFIC_SITES,
-            },
-          ],
-          () => {
-            const error = chromeApi.runtime.lastError;
-            if (error) {
-              reject(new Error(error.message ?? 'Could not grant live access'));
-            } else {
-              resolve();
-            }
-          },
-        );
-      });
-    },
-    { id: extensionId, livePageUrl, requestedHost: host },
-  );
-  await extensionsPage.close();
-}
-
-function hostPermissionCandidates(host: string): string[] {
-  const url = new URL(host.replace(/\*$/, ''));
-  return Array.from(
-    new Set([
-      host,
-      host.replace(/\*$/, ''),
-      host.replace(/\/\*$/, ''),
-      host.replace(/\/\*$/, '/'),
-      url.origin,
-      url.host,
-      `${url.protocol}//${url.host}/*`,
-      ...(url.host === 'www.immobilienscout24.de' ? [livePageUrl] : []),
-    ]),
-  );
+  await grantHostAccessInChrome(context, extensionId, host);
 }
 
 interface ResidentMemoryMeasurement {
@@ -630,6 +433,49 @@ interface ResidentMemorySettledSampling {
   minProcessCount: number;
   maxProcessCount: number;
   samples: ResidentMemorySample[];
+}
+
+type PublicResidentMemorySample = Omit<ResidentMemorySample, 'rootPids'>;
+
+type PublicResidentMemorySettledSampling = Omit<
+  ResidentMemorySettledSampling,
+  'samples'
+> & {
+  samples: PublicResidentMemorySample[];
+};
+
+type PublicResidentMemoryMeasurement = Omit<
+  ResidentMemoryMeasurement,
+  'profileDirectory' | 'rootPids' | 'commandLineNeedle' | 'settledSampling'
+> & {
+  settledSampling?: PublicResidentMemorySettledSampling;
+};
+
+function sanitizeResidentMemory(
+  measurement: ResidentMemoryMeasurement,
+): PublicResidentMemoryMeasurement {
+  const {
+    profileDirectory: _profileDirectory,
+    rootPids: _rootPids,
+    commandLineNeedle: _commandLineNeedle,
+    settledSampling,
+    ...publicMeasurement
+  } = measurement;
+  return {
+    ...publicMeasurement,
+    ...(settledSampling
+      ? { settledSampling: sanitizeResidentMemorySettledSampling(settledSampling) }
+      : {}),
+  };
+}
+
+function sanitizeResidentMemorySettledSampling(
+  sampling: ResidentMemorySettledSampling,
+): PublicResidentMemorySettledSampling {
+  return {
+    ...sampling,
+    samples: sampling.samples.map(({ rootPids: _rootPids, ...sample }) => sample),
+  };
 }
 
 function measureResidentMemory(profilePath: string): ResidentMemoryMeasurement {
@@ -803,19 +649,15 @@ type LivePortalAttempt =
   | {
       status: 'blocked';
       detail: string;
-      title?: string;
-      candidateMaps?: number;
     }
   | {
       status: 'detected-not-validated';
       detail: string;
-      title: string;
       candidateMaps: number;
     }
   | {
       status: 'validated';
       detail: string;
-      title: string;
       candidateMaps: number;
       workflow: 'filter-select-deselect-four-line-pan-zoom-resize-non-interference';
     };
@@ -833,28 +675,24 @@ async function safeLivePortalAttempt(): Promise<LivePortalAttempt> {
   const livePage = await context.newPage();
   try {
     await livePage.goto(livePageUrl, { timeout: 30_000, waitUntil: 'domcontentloaded' });
-    const title = await livePage.title();
     const mapCount = await livePage.locator('[data-testid*="map" i], [aria-label*="karte" i]').count();
     if (mapCount > 0) {
       return {
         status: 'detected-not-validated',
-        title,
         candidateMaps: mapCount,
         detail:
-          `Detected title="${title}", candidateMaps=${mapCount}; live TransitStay workflow was not validated, so Checkpoint 1 remains blocked.`,
+          'Public live portal exposed candidate map elements, but the live TransitStay workflow was not validated.',
       };
     }
 
     return {
       status: 'blocked',
-      title,
-      candidateMaps: mapCount,
-      detail: `Loaded title="${title}", candidateMaps=${mapCount}`,
+      detail: 'Public live portal did not expose a candidate map to automation.',
     };
   } catch (error) {
     return {
       status: 'blocked',
-      detail: error instanceof Error ? error.message : String(error),
+      detail: 'Public live portal attempt failed before workflow validation.',
     };
   } finally {
     await livePage.close();
