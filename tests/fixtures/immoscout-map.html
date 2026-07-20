@@ -100,6 +100,11 @@
       </section>
     </main>
     <script>
+      window.privatePortalMapObject = {
+        owner: 'portal',
+        retainedByTransitStay: false,
+        zoomSecret: 13,
+      };
       const map = document.querySelector('[data-testid="result-list-map"]');
       const filterCount = document.querySelector('#filter span');
       const listingCount = document.querySelector('#listing span');

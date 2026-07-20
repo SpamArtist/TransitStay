@@ -68,6 +68,16 @@ interface PropertyMapStateSource {
   teardown(): void;
 }
 
+const adapterContractEvents = [
+  'bounds',
+  'zoom',
+  'map-dimensions',
+  'movement-lifecycle',
+  'resize',
+  'alignment-markers',
+  'mount-point',
+] as const;
+
 type TransitMode =
   | 'scheduled-bus'
   | 'tram'
@@ -452,6 +462,23 @@ export default defineUnlistedScript(() => {
     adapter.addEventListener('invalid-state', () => {
       renderer?.failClosed();
     });
+    for (const eventName of adapterContractEvents) {
+      adapter.addEventListener(eventName, (event) => {
+        if (!(event instanceof CustomEvent) || !root) {
+          return;
+        }
+
+        root.dataset.transitstayContractEvents = [
+          root.dataset.transitstayContractEvents,
+          eventName,
+        ]
+          .filter(Boolean)
+          .join(',');
+        if (eventName === 'movement-lifecycle') {
+          root.dataset.transitstayContractMovement = String(event.detail);
+        }
+      });
+    }
 
     browser.runtime.onMessage.addListener(handleRuntimeMessage);
 
@@ -555,23 +582,7 @@ class FixturePropertyMapStateSource extends EventTarget {
       return;
     }
 
-    this.dispatchEvent(new CustomEvent('bounds', { detail: nextState.bounds }));
-    this.dispatchEvent(new CustomEvent('zoom', { detail: nextState.zoom }));
-    this.dispatchEvent(
-      new CustomEvent('map-dimensions', { detail: nextState.dimensions }),
-    );
-    this.dispatchEvent(
-      new CustomEvent('movement-lifecycle', { detail: nextState.movement }),
-    );
-    this.dispatchEvent(new CustomEvent('resize', { detail: nextState.dimensions }));
-    this.dispatchEvent(
-      new CustomEvent('alignment-markers', {
-        detail: nextState.alignmentMarkers.map((marker) => ({ ...marker })),
-      }),
-    );
-    this.dispatchEvent(
-      new CustomEvent('mount-point', { detail: nextState.mountPoint }),
-    );
+    dispatchValidatedPropertyMapContract(this, nextState);
 
     this.latestState = nextState;
     if (nextState.movement !== 'settled' || this.renderFrame !== 0) {
@@ -602,13 +613,7 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
     this.resizeObserver.observe(mapElement);
     this.mutationObserver = new MutationObserver(() => this.requestState());
     this.mutationObserver.observe(mapElement, {
-      attributeFilter: [
-        'class',
-        'style',
-        'data-transitstay-live-pan-x',
-        'data-transitstay-live-pan-y',
-        'data-transitstay-live-zoom',
-      ],
+      attributeFilter: ['class', 'style'],
       attributes: true,
       childList: true,
       subtree: true,
@@ -668,7 +673,21 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
       return;
     }
 
-    this.dispatchEvent(new PropertyMapAdapterEvent('settled-state', state));
+    dispatchValidatedPropertyMapContract(this, state);
+    if (state.movement !== 'settled') {
+      return;
+    }
+
+    if (this.settleTimer !== 0) {
+      window.clearTimeout(this.settleTimer);
+      this.settleTimer = 0;
+    }
+    this.settleTimer = window.setTimeout(() => {
+      this.settleTimer = 0;
+      if (!this.isTornDown) {
+        this.dispatchEvent(new PropertyMapAdapterEvent('settled-state', state));
+      }
+    }, 0);
   }
 }
 
@@ -922,6 +941,31 @@ function validatePropertyMapState(candidate: unknown): PropertyMapState | undefi
   }
 
   return state;
+}
+
+function dispatchValidatedPropertyMapContract(
+  target: EventTarget,
+  state: PropertyMapState,
+): void {
+  target.dispatchEvent(new CustomEvent('bounds', { detail: { ...state.bounds } }));
+  target.dispatchEvent(new CustomEvent('zoom', { detail: state.zoom }));
+  target.dispatchEvent(
+    new CustomEvent('map-dimensions', { detail: { ...state.dimensions } }),
+  );
+  target.dispatchEvent(
+    new CustomEvent('movement-lifecycle', { detail: state.movement }),
+  );
+  target.dispatchEvent(
+    new CustomEvent('resize', { detail: { ...state.dimensions } }),
+  );
+  target.dispatchEvent(
+    new CustomEvent('alignment-markers', {
+      detail: state.alignmentMarkers.map((marker) => ({ ...marker })),
+    }),
+  );
+  target.dispatchEvent(
+    new CustomEvent('mount-point', { detail: { ...state.mountPoint } }),
+  );
 }
 
 function findLiveMapElement(root: ParentNode): HTMLElement | undefined {
