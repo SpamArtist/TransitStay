@@ -20,12 +20,16 @@ const evidencePath = path.resolve(
     'evidence/checkpoint-1-local.json',
 );
 const movementCycles = 20;
+const incrementalResidentLimitMiB = 100;
+const retainedResidentGrowthLimitMiB = 10;
 
 let context: BrowserContext;
 let extensionId: string;
 let profileDirectory: string;
 let page: Page;
 let liveFixtureHtml: string;
+
+test.setTimeout(60_000);
 
 test.beforeAll(async () => {
   liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
@@ -72,7 +76,9 @@ test.afterEach(async () => {
 
 test('records Checkpoint 1 synchronization evidence', async () => {
   const disabledBaseline = await measureDisabledExtensionBaseline();
-  const popup = await enableLiveOverlay();
+  const beforeEnableResidentMemory =
+    await measureSettledResidentMemory(profileDirectory);
+  await enableLiveOverlay();
   const overlay = page.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
 
@@ -106,7 +112,8 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
   await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toBeAttached();
 
-  const heapBefore = await collectHeapBytes(page);
+  const selectedResidentMemory =
+    await measureSettledResidentMemory(profileDirectory);
   const renderCountBefore = await renderCount();
   const frameWorkValues: number[] = [];
   const svgUpdateValues: number[] = [];
@@ -124,7 +131,8 @@ test('records Checkpoint 1 synchronization evidence', async () => {
     await page.getByRole('button', { name: /Listing inspect/ }).click();
   }
 
-  const heapAfter = await collectHeapBytes(page);
+  const retainedResidentMemory =
+    await measureSettledResidentMemory(profileDirectory);
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
   await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(4);
   await expect(page.locator('#filter span')).toHaveText(String(movementCycles));
@@ -158,21 +166,46 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   const maxFrameWorkMs = Math.max(...frameWorkValues);
   const maxSvgUpdatesPerFrame = Math.max(...svgUpdateValues);
   const maxSettledErrorPx = Math.max(...settledErrors);
-  const heapGrowthBytes = heapAfter.usedJSHeapSize - heapBefore.usedJSHeapSize;
-  const heapGrowthMiB = bytesToMiB(heapGrowthBytes);
+  const selectedIncrementalMiB =
+    beforeEnableResidentMemory.supported && selectedResidentMemory.supported
+      ? selectedResidentMemory.totalResidentMiB -
+        beforeEnableResidentMemory.totalResidentMiB
+      : null;
+  const retainedGrowthMiB =
+    selectedResidentMemory.supported && retainedResidentMemory.supported
+      ? retainedResidentMemory.totalResidentMiB -
+        selectedResidentMemory.totalResidentMiB
+      : null;
 
   expect(maxSettledErrorPx).toBeLessThanOrEqual(2);
   expect(maxFrameWorkMs).toBeLessThanOrEqual(12);
   expect(maxSvgUpdatesPerFrame).toBeLessThanOrEqual(1);
-  expect(heapGrowthMiB).toBeLessThanOrEqual(10);
   expect(renderCountAfter - renderCountBefore).toBeLessThanOrEqual(
     movementCycles * 3,
   );
 
   const liveAttempt = await safeLivePortalAttempt();
   const blockers = [
-    'Chrome resident memory unavailable in deterministic Playwright harness; JS heap proxy recorded instead.',
-    ...(liveAttempt.status === 'available' ? [] : [liveAttempt.detail]),
+    ...(selectedResidentMemory.supported
+      ? []
+      : [selectedResidentMemory.reason]),
+    ...(selectedIncrementalMiB !== null &&
+    selectedIncrementalMiB > incrementalResidentLimitMiB
+      ? [
+          `Selected incremental resident memory ${roundMiB(
+            selectedIncrementalMiB,
+          )} MiB exceeds ${incrementalResidentLimitMiB} MiB.`,
+        ]
+      : []),
+    ...(retainedGrowthMiB !== null &&
+    retainedGrowthMiB > retainedResidentGrowthLimitMiB
+      ? [
+          `Retained resident memory growth ${roundMiB(
+            retainedGrowthMiB,
+          )} MiB exceeds ${retainedResidentGrowthLimitMiB} MiB.`,
+        ]
+      : []),
+    ...(liveAttempt.status === 'validated' ? [] : [liveAttempt.detail]),
   ];
   const evidence = {
     verdict: blockers.length === 0 ? 'PASS' : 'FAIL',
@@ -208,12 +241,17 @@ test('records Checkpoint 1 synchronization evidence', async () => {
       maxSvgUpdatesPerFrame,
     },
     memory: {
-      metric: 'Chromium JS heap proxy, not resident memory',
-      beforeBytes: heapBefore.usedJSHeapSize,
-      afterBytes: heapAfter.usedJSHeapSize,
-      growthBytes: heapGrowthBytes,
-      growthMiB: heapGrowthMiB,
-      residentMemoryAvailable: false,
+      metric: 'Resident Set Size (RSS), Chromium profile root plus descendant processes',
+      disabledBaseline: disabledBaseline.residentMemory,
+      beforeEnableBaseline: beforeEnableResidentMemory,
+      selectedAfterFourLines: selectedResidentMemory,
+      retainedAfterMovementCycles: retainedResidentMemory,
+      selectedIncrementalMiB:
+        selectedIncrementalMiB === null ? null : roundMiB(selectedIncrementalMiB),
+      selectedIncrementalLimitMiB: incrementalResidentLimitMiB,
+      retainedGrowthMiB:
+        retainedGrowthMiB === null ? null : roundMiB(retainedGrowthMiB),
+      retainedGrowthLimitMiB: retainedResidentGrowthLimitMiB,
     },
     portalNonInterference: {
       filterClicks: movementCycles,
@@ -229,13 +267,26 @@ test('records Checkpoint 1 synchronization evidence', async () => {
   await mkdir(path.dirname(evidencePath), { recursive: true });
   await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
 
+  expect(selectedIncrementalMiB).not.toBeNull();
+  expect(retainedGrowthMiB).not.toBeNull();
+
+  const popup = await openPopup();
   await popup.getByRole('button', { name: 'Disable on ImmobilienScout24' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'Transit Overlay disabled and ImmobilienScout24 access removed.',
   );
+  await popup.close();
 });
 
-async function measureDisabledExtensionBaseline(): Promise<Record<string, unknown>> {
+interface DisabledExtensionBaseline {
+  chromeVersion: string | undefined;
+  overlayMounted: number;
+  filterClicks: string | null;
+  listingClicks: string | null;
+  residentMemory: ResidentMemoryMeasurement;
+}
+
+async function measureDisabledExtensionBaseline(): Promise<DisabledExtensionBaseline> {
   const baselineProfile = await mkdtemp(
     path.join(os.tmpdir(), 'transitstay-disabled-baseline-'),
   );
@@ -257,24 +308,27 @@ async function measureDisabledExtensionBaseline(): Promise<Record<string, unknow
   await baselinePage.getByRole('button', { name: 'Live resize' }).click();
   await baselinePage.getByRole('button', { name: /Filter/ }).click();
   await baselinePage.getByRole('button', { name: /Listing inspect/ }).click();
+  const residentMemory = await measureSettledResidentMemory(baselineProfile);
   const result = {
     chromeVersion: await baseline.browser()?.version(),
     overlayMounted: await baselinePage.locator('#transitstay-root').count(),
     filterClicks: await baselinePage.locator('#filter span').textContent(),
     listingClicks: await baselinePage.locator('#listing span').textContent(),
+    residentMemory,
   };
   await baseline.close();
   await rm(baselineProfile, { force: true, recursive: true });
   return result;
 }
 
-async function enableLiveOverlay(): Promise<Page> {
+async function enableLiveOverlay(): Promise<void> {
   const popup = await openPopup();
   await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
   );
-  return popup;
+  await popup.close();
+  await measureSettledResidentMemory(profileDirectory);
 }
 
 async function openPopup(): Promise<Page> {
@@ -382,17 +436,6 @@ async function settledProjectionErrorPx(): Promise<number> {
   });
 }
 
-async function collectHeapBytes(target: Page): Promise<{ usedJSHeapSize: number }> {
-  await target.evaluate(() => {
-    const maybeGc = (globalThis as typeof globalThis & { gc?: () => void }).gc;
-    maybeGc?.();
-  });
-  const cdp = await context.newCDPSession(target);
-  const heap = await cdp.send('Runtime.getHeapUsage');
-  await cdp.detach();
-  return { usedJSHeapSize: heap.usedSize };
-}
-
 async function grantHostAccess(host: string): Promise<void> {
   const extensionsPage = await context.newPage();
   await extensionsPage.goto('chrome://extensions');
@@ -439,7 +482,238 @@ async function grantHostAccess(host: string): Promise<void> {
   await extensionsPage.close();
 }
 
-async function safeLivePortalAttempt(): Promise<Record<string, string>> {
+interface ResidentMemoryMeasurement {
+  supported: boolean;
+  platform: string;
+  profileDirectory: string;
+  rootPids: number[];
+  processCount: number;
+  totalResidentKiB: number;
+  totalResidentMiB: number;
+  commandLineNeedle: string;
+  settledSampling?: ResidentMemorySettledSampling;
+  reason?: string;
+}
+
+interface ProcessRow {
+  pid: number;
+  ppid: number;
+  rssKiB: number;
+  command: string;
+}
+
+interface ResidentMemorySample {
+  sampleIndex: number;
+  rootPids: number[];
+  processCount: number;
+  totalResidentKiB: number;
+  totalResidentMiB: number;
+  supported: boolean;
+  reason?: string;
+}
+
+interface ResidentMemorySettledSampling {
+  intervalMs: number;
+  sampleCount: number;
+  chosenSampleIndex: number;
+  chosenValue: 'final sample after fixed settle window';
+  minResidentMiB: number;
+  maxResidentMiB: number;
+  finalResidentMiB: number;
+  minProcessCount: number;
+  maxProcessCount: number;
+  samples: ResidentMemorySample[];
+}
+
+function measureResidentMemory(profilePath: string): ResidentMemoryMeasurement {
+  const platform = os.platform();
+  const commandLineNeedle = `--user-data-dir=${profilePath}`;
+  if (platform !== 'darwin') {
+    return {
+      supported: false,
+      platform,
+      profileDirectory: profilePath,
+      rootPids: [],
+      processCount: 0,
+      totalResidentKiB: 0,
+      totalResidentMiB: 0,
+      commandLineNeedle,
+      reason:
+        'Resident memory measurement is supported only on Darwin in this checkpoint harness; no JS heap substitute used.',
+    };
+  }
+
+  const rows = parseProcessRows(
+    execFileSync('ps', ['-axo', 'pid=,ppid=,rss=,command='], {
+      encoding: 'utf8',
+    }),
+  );
+  const matchedProfilePids = new Set(
+    rows
+      .filter((row) => row.command.includes(commandLineNeedle))
+      .map((row) => row.pid),
+  );
+  const rootPids = rows
+    .filter(
+      (row) =>
+        matchedProfilePids.has(row.pid) && !matchedProfilePids.has(row.ppid),
+    )
+    .map((row) => row.pid);
+  if (rootPids.length === 0) {
+    return {
+      supported: false,
+      platform,
+      profileDirectory: profilePath,
+      rootPids,
+      processCount: 0,
+      totalResidentKiB: 0,
+      totalResidentMiB: 0,
+      commandLineNeedle,
+      reason:
+        'Chromium profile root process was not found by unique persistent profile command line; no JS heap substitute used.',
+    };
+  }
+
+  const processTree = collectProcessTree(rows, rootPids);
+  const totalResidentKiB = processTree.reduce(
+    (total, row) => total + row.rssKiB,
+    0,
+  );
+
+  return {
+    supported: true,
+    platform,
+    profileDirectory: profilePath,
+    rootPids,
+    processCount: processTree.length,
+    totalResidentKiB,
+    totalResidentMiB: bytesToMiB(totalResidentKiB * 1024),
+    commandLineNeedle,
+  };
+}
+
+async function measureSettledResidentMemory(
+  profilePath: string,
+): Promise<ResidentMemoryMeasurement> {
+  const samples: ResidentMemoryMeasurement[] = [];
+  const intervalMs = 250;
+  for (let index = 0; index < 12; index += 1) {
+    await sleep(intervalMs);
+    samples.push(measureResidentMemory(profilePath));
+  }
+
+  const sampleEvidence = samples.map(
+    (sample, index): ResidentMemorySample => ({
+      sampleIndex: index,
+      rootPids: sample.rootPids,
+      processCount: sample.processCount,
+      totalResidentKiB: sample.totalResidentKiB,
+      totalResidentMiB: sample.totalResidentMiB,
+      supported: sample.supported,
+      reason: sample.reason,
+    }),
+  );
+  const finalSample = samples[samples.length - 1]!;
+  const residentValues = sampleEvidence.map((sample) => sample.totalResidentMiB);
+  const processCounts = sampleEvidence.map((sample) => sample.processCount);
+  return {
+    ...finalSample,
+    settledSampling: {
+      intervalMs,
+      sampleCount: sampleEvidence.length,
+      chosenSampleIndex: sampleEvidence.length - 1,
+      chosenValue: 'final sample after fixed settle window',
+      minResidentMiB: Math.min(...residentValues),
+      maxResidentMiB: Math.max(...residentValues),
+      finalResidentMiB: finalSample.totalResidentMiB,
+      minProcessCount: Math.min(...processCounts),
+      maxProcessCount: Math.max(...processCounts),
+      samples: sampleEvidence,
+    },
+  };
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function parseProcessRows(output: string): ProcessRow[] {
+  return output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const match = line.match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/);
+      if (!match) {
+        return undefined;
+      }
+
+      return {
+        pid: Number(match[1]),
+        ppid: Number(match[2]),
+        rssKiB: Number(match[3]),
+        command: match[4],
+      };
+    })
+    .filter((row): row is ProcessRow => row !== undefined);
+}
+
+function collectProcessTree(
+  rows: ProcessRow[],
+  rootPids: number[],
+): ProcessRow[] {
+  const byParent = new Map<number, ProcessRow[]>();
+  for (const row of rows) {
+    const children = byParent.get(row.ppid) ?? [];
+    children.push(row);
+    byParent.set(row.ppid, children);
+  }
+
+  const seen = new Set<number>();
+  const pending = [...rootPids];
+  while (pending.length > 0) {
+    const pid = pending.pop();
+    if (pid === undefined || seen.has(pid)) {
+      continue;
+    }
+
+    seen.add(pid);
+    for (const child of byParent.get(pid) ?? []) {
+      pending.push(child.pid);
+    }
+  }
+
+  return rows.filter((row) => seen.has(row.pid));
+}
+
+type LivePortalAttempt =
+  | {
+      status: 'not-run';
+      detail: string;
+    }
+  | {
+      status: 'blocked';
+      detail: string;
+      title?: string;
+      candidateMaps?: number;
+    }
+  | {
+      status: 'detected-not-validated';
+      detail: string;
+      title: string;
+      candidateMaps: number;
+    }
+  | {
+      status: 'validated';
+      detail: string;
+      title: string;
+      candidateMaps: number;
+      workflow: 'filter-select-deselect-four-line-pan-zoom-resize-non-interference';
+    };
+
+async function safeLivePortalAttempt(): Promise<LivePortalAttempt> {
   if (process.env.TRANSITSTAY_LIVE_IMMOSCOUT24 !== '1') {
     return {
       status: 'not-run',
@@ -454,8 +728,20 @@ async function safeLivePortalAttempt(): Promise<Record<string, string>> {
     await livePage.goto(livePageUrl, { timeout: 30_000, waitUntil: 'domcontentloaded' });
     const title = await livePage.title();
     const mapCount = await livePage.locator('[data-testid*="map" i], [aria-label*="karte" i]').count();
+    if (mapCount > 0) {
+      return {
+        status: 'detected-not-validated',
+        title,
+        candidateMaps: mapCount,
+        detail:
+          `Detected title="${title}", candidateMaps=${mapCount}; live TransitStay workflow was not validated, so Checkpoint 1 remains blocked.`,
+      };
+    }
+
     return {
-      status: mapCount > 0 ? 'available' : 'blocked',
+      status: 'blocked',
+      title,
+      candidateMaps: mapCount,
       detail: `Loaded title="${title}", candidateMaps=${mapCount}`,
     };
   } catch (error) {
@@ -470,6 +756,10 @@ async function safeLivePortalAttempt(): Promise<Record<string, string>> {
 
 function bytesToMiB(bytes: number): number {
   return Math.round((bytes / 1024 / 1024) * 100) / 100;
+}
+
+function roundMiB(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 function kebab(value: string): string {
