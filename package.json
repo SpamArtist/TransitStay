@@ -10,6 +10,7 @@
     "dev": "wxt -b chrome",
     "prepare": "wxt prepare",
     "test": "npm run test:smoke",
+    "test:checkpoint": "npm run build && playwright test tests/smoke/checkpoint.spec.ts",
     "test:smoke": "npm run build && playwright test",
     "typecheck": "tsc --noEmit",
     "zip": "wxt zip -b chrome"

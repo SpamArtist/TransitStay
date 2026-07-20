@@ -120,13 +120,13 @@
       });
 
       document.querySelector('#pan-live').addEventListener('click', () => {
-        pan += 8;
+        pan = pan >= 16 ? 0 : pan + 8;
         map.dataset.transitstayLivePanX = String(pan);
         map.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
       });
 
       document.querySelector('#zoom-live').addEventListener('click', () => {
-        zoom += 1;
+        zoom = zoom >= 2 ? 1 : zoom + 1;
         map.dataset.transitstayLiveZoom = String(zoom);
         map.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
       });
