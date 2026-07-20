@@ -31,7 +31,9 @@
         background: linear-gradient(135deg, #d9e2ec, #bcccdc);
         border: 1px solid #9fb3c8;
         border-radius: 1rem;
+        height: 32rem;
         min-height: 32rem;
+        overflow: hidden;
         position: relative;
       }
 
@@ -53,16 +55,37 @@
         left: 66%;
         top: 58%;
       }
+
+      .map-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin: 0 0 1rem;
+      }
+
+      .map-actions button {
+        background: #ffffff;
+        border: 1px solid #9fb3c8;
+        border-radius: 0.5rem;
+        color: #102a43;
+        padding: 0.4rem 0.65rem;
+      }
     </style>
   </head>
   <body>
     <header>
       <strong>Northstar Homes</strong>
-      <button id="host-control" type="button">Host control · <span>0</span></button>
+      <button id="host-control" type="button">Host control <span>0</span></button>
     </header>
     <main>
       <h1>Fictional property map</h1>
       <p>This fixture contains no real property or transit data.</p>
+      <div class="map-actions" aria-label="Fictional map controls">
+        <button id="pan-east" type="button">Pan east</button>
+        <button id="zoom-in" type="button">Zoom in</button>
+        <button id="resize-map" type="button">Resize map</button>
+        <button id="malformed-state" type="button">Malformed state</button>
+      </div>
       <section
         aria-label="Fictional property map"
         data-property-map
@@ -74,9 +97,90 @@
     </main>
     <script>
       const count = document.querySelector('#host-control span');
+      const map = document.querySelector('[data-property-map]');
+      const clickCount = document.createElement('output');
+      clickCount.id = 'map-click-count';
+      clickCount.hidden = true;
+      clickCount.textContent = '0';
+      document.body.append(clickCount);
+
+      const state = {
+        bounds: { north: 0, east: 100, south: 100, west: 0 },
+        zoom: 1,
+        height: 512,
+      };
+
       document.querySelector('#host-control').addEventListener('click', () => {
         count.textContent = String(Number(count.textContent) + 1);
       });
+
+      map.addEventListener('click', () => {
+        clickCount.textContent = String(Number(clickCount.textContent) + 1);
+      });
+
+      document.querySelector('#pan-east').addEventListener('click', () => {
+        state.bounds = {
+          north: state.bounds.north,
+          east: state.bounds.east + 10,
+          south: state.bounds.south,
+          west: state.bounds.west + 10,
+        };
+        emitMapState('moving');
+        emitMapState('settled');
+      });
+
+      document.querySelector('#zoom-in').addEventListener('click', () => {
+        state.zoom += 1;
+        const inset = 10;
+        state.bounds = {
+          north: state.bounds.north + inset,
+          east: state.bounds.east - inset,
+          south: state.bounds.south - inset,
+          west: state.bounds.west + inset,
+        };
+        emitMapState('moving');
+        emitMapState('settled');
+      });
+
+      document.querySelector('#resize-map').addEventListener('click', () => {
+        state.height = state.height === 512 ? 640 : 512;
+        map.style.height = `${state.height}px`;
+        emitMapState('moving');
+        emitMapState('settled');
+      });
+
+      document.querySelector('#malformed-state').addEventListener('click', () => {
+        window.dispatchEvent(
+          new CustomEvent('transitstay:property-map-state', {
+            detail: { bounds: { west: 1 }, movement: 'settled' },
+          }),
+        );
+      });
+
+      window.addEventListener('transitstay:request-property-map-state', () => {
+        emitMapState('settled');
+      });
+
+      function emitMapState(movement) {
+        const rect = map.getBoundingClientRect();
+        window.dispatchEvent(
+          new CustomEvent('transitstay:property-map-state', {
+            detail: {
+              bounds: { ...state.bounds },
+              zoom: state.zoom,
+              dimensions: { width: rect.width, height: rect.height },
+              movement,
+              alignmentMarkers: [
+                { id: 'fictional-property-a', x: 24, y: 31 },
+                { id: 'fictional-property-b', x: 66, y: 58 },
+              ],
+              mountPoint: { x: rect.left, y: rect.top },
+            },
+          }),
+        );
+      }
+
+      requestAnimationFrame(() => emitMapState('settled'));
     </script>
   </body>
 </html>
