@@ -1,0 +1,73 @@
+{
+  "verdict": "FAIL",
+  "checkpoint": "Checkpoint 1",
+  "issue": 19,
+  "recordedAt": "2026-07-20T05:25:00.026Z",
+  "environment": {
+    "machine": "Piyushs-MacBook-Air.local",
+    "os": "Darwin 25.4.0 arm64",
+    "chromeVersion": "149.0.7827.55",
+    "nodeVersion": "v24.13.0"
+  },
+  "extensionBuild": {
+    "id": "dmhemfneiepfhdekhkaibmdaflkjkckp",
+    "path": "/Users/xbotpc/.codex/worktrees/182e/TransitStay/.output/chrome-mv3",
+    "packageVersion": "0.1.0",
+    "gitSha": "0ae0c6491920b833968032c4d1815b0cb0b7d79b"
+  },
+  "disabledExtensionBaseline": {
+    "chromeVersion": "149.0.7827.55",
+    "overlayMounted": 0,
+    "filterClicks": "1",
+    "listingClicks": "1"
+  },
+  "workflow": {
+    "filterMode": "Long-distance intercity rail hidden then restored",
+    "selected": [
+      "Bus 42",
+      "Tram 7",
+      "U3",
+      "RB12"
+    ],
+    "deselected": [
+      "S8"
+    ],
+    "fifthAttemptRetainedExistingSelection": true
+  },
+  "movement": {
+    "cycles": 20,
+    "operationsPerCycle": [
+      "pan",
+      "zoom",
+      "resize"
+    ],
+    "renderCountBefore": 7,
+    "renderCountAfter": 67,
+    "maxSettledErrorPx": 0.022360679775002983,
+    "maxFrameWorkMs": 0.6,
+    "maxSvgUpdatesPerFrame": 1
+  },
+  "memory": {
+    "metric": "Chromium JS heap proxy, not resident memory",
+    "beforeBytes": 2620772,
+    "afterBytes": 3526616,
+    "growthBytes": 905844,
+    "growthMiB": 0.86,
+    "residentMemoryAvailable": false
+  },
+  "portalNonInterference": {
+    "filterClicks": 20,
+    "listingClicks": 20,
+    "portalCheckboxWorked": true,
+    "privateMapObjectUnchanged": true,
+    "mainWorldBridgeAbsent": true
+  },
+  "livePortalAttempt": {
+    "status": "blocked",
+    "detail": "Loaded title=\"Ich bin kein Roboter - ImmobilienScout24\", candidateMaps=0"
+  },
+  "blockers": [
+    "Chrome resident memory unavailable in deterministic Playwright harness; JS heap proxy recorded instead.",
+    "Loaded title=\"Ich bin kein Roboter - ImmobilienScout24\", candidateMaps=0"
+  ]
+}
