@@ -330,6 +330,7 @@ async function measureDisabledExtensionBaseline(): Promise<DisabledExtensionBase
 
 async function enableLiveOverlay(): Promise<void> {
   const popup = await openPopup();
+  await grantHostAccess(regionPackOrigin);
   await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
@@ -478,6 +479,55 @@ async function settledProjectionErrorPx(): Promise<number> {
 }
 
 async function grantHostAccess(host: string): Promise<void> {
+  if (host !== liveOrigin) {
+    const extensionsPage = await context.newPage();
+    await extensionsPage.goto('chrome://extensions');
+    await extensionsPage.evaluate(
+      async ({ hostCandidates, id }) => {
+        const chromeApi = (
+          globalThis as typeof globalThis & {
+            chrome: {
+              developerPrivate: {
+                addHostPermission(
+                  extensionId: string,
+                  requestedHost: string,
+                  callback: () => void,
+                ): void;
+              };
+              runtime: { lastError?: { message?: string } };
+            };
+          }
+        ).chrome;
+
+        const errors: string[] = [];
+        let accepted = false;
+        for (const requestedHost of hostCandidates) {
+          const granted = await new Promise<boolean>((resolve) => {
+            chromeApi.developerPrivate.addHostPermission(id, requestedHost, () => {
+              const error = chromeApi.runtime.lastError;
+              if (error) {
+                errors.push(`${requestedHost}: ${error.message ?? 'unknown'}`);
+                resolve(false);
+              } else {
+                resolve(true);
+              }
+            });
+          });
+          if (granted) {
+            accepted = true;
+          }
+        }
+
+        if (!accepted) {
+          throw new Error(`Could not grant host access: ${errors.join('; ')}`);
+        }
+      },
+      { hostCandidates: hostPermissionCandidates(host), id: extensionId },
+    );
+    await extensionsPage.close();
+    return;
+  }
+
   const extensionsPage = await context.newPage();
   await extensionsPage.goto('chrome://extensions');
   await extensionsPage.evaluate(
@@ -521,6 +571,22 @@ async function grantHostAccess(host: string): Promise<void> {
     { id: extensionId, livePageUrl, requestedHost: host },
   );
   await extensionsPage.close();
+}
+
+function hostPermissionCandidates(host: string): string[] {
+  const url = new URL(host.replace(/\*$/, ''));
+  return Array.from(
+    new Set([
+      host,
+      host.replace(/\*$/, ''),
+      host.replace(/\/\*$/, ''),
+      host.replace(/\/\*$/, '/'),
+      url.origin,
+      url.host,
+      `${url.protocol}//${url.host}/*`,
+      ...(url.host === 'www.immobilienscout24.de' ? [livePageUrl] : []),
+    ]),
+  );
 }
 
 interface ResidentMemoryMeasurement {

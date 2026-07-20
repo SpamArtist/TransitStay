@@ -1,26 +1,21 @@
 import {
   ACTIVATE_TRANSIT_OVERLAY,
-  CLEAR_REGION_PACK_FOR_TESTS,
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_REGION_PACK_MANIFEST_URL,
   GET_ACTIVE_REGION_PACK,
   FICTIONAL_FIXTURE_ORIGIN,
   GET_TRANSIT_OVERLAY_STATUS,
-  INSTALL_REGION_PACK_FOR_TESTS,
   IMMOBILIENSCOUT24_ORIGIN,
   isTransitStayMessage,
   type ActiveRegionPack,
   type ActivationResult,
-  type RegionPackInstallResult,
   type TransitOverlayStatus,
   type TransitStayMessage,
   type TransitStayTarget,
 } from '../src/extension-messages';
 import {
-  clearActiveRegionPackForTests,
   installRegionPackFromManifestUrl,
   readActiveRegionPack,
-  RegionPackError,
 } from '../src/region-pack';
 
 const contentScriptPath = '/transit-overlay.js';
@@ -34,8 +29,9 @@ export default defineBackground(() => {
   browser.runtime.onMessage.addListener(
     (
       message: unknown,
+      sender: Browser.runtime.MessageSender,
     ): Promise<
-      ActivationResult | ActiveRegionPack | RegionPackInstallResult | undefined
+      ActivationResult | ActiveRegionPack | undefined
     > | undefined => {
       if (!isTransitStayMessage(message)) {
         return;
@@ -49,16 +45,8 @@ export default defineBackground(() => {
         return deactivateOnTargetTabs(message.target ?? 'fixture');
       }
 
-      if (message.type === GET_ACTIVE_REGION_PACK) {
+      if (message.type === GET_ACTIVE_REGION_PACK && sender.id === browser.runtime.id) {
         return readActiveRegionPack();
-      }
-
-      if (message.type === INSTALL_REGION_PACK_FOR_TESTS) {
-        return installRegionPackForTests(message.manifestUrl);
-      }
-
-      if (message.type === CLEAR_REGION_PACK_FOR_TESTS) {
-        return clearActiveRegionPackForTests().then(() => ({ ok: true }));
       }
     },
   );
@@ -144,27 +132,10 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 
 async function installRequiredRegionPack(): Promise<boolean> {
   try {
-    if (await readActiveRegionPack()) {
-      return true;
-    }
     await installRegionPackFromManifestUrl(FICTIONAL_REGION_PACK_MANIFEST_URL);
     return true;
   } catch {
-    return false;
-  }
-}
-
-async function installRegionPackForTests(
-  manifestUrl: string,
-): Promise<RegionPackInstallResult> {
-  try {
-    const pack = await installRegionPackFromManifestUrl(manifestUrl);
-    return { ok: true, lineCount: pack.lines.length };
-  } catch (error) {
-    return {
-      ok: false,
-      code: error instanceof RegionPackError ? error.code : 'unknown',
-    };
+    return (await readActiveRegionPack()) !== undefined;
   }
 }
 

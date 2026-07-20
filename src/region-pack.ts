@@ -76,8 +76,8 @@ const publicKeys: Record<string, JsonWebKey> = {
     ext: true,
     key_ops: ['verify'],
     kty: 'EC',
-    x: 'nJOYVt6gyzmBVonq4z1wifLPKEXhp7oCCciuGwwq-WI',
-    y: 'dHOUqjcbOW44n5c_RM2za9U0MX7qX4LFvjpJ5s0BIdQ',
+    x: 'WP-CyiYu8NGfoVdQVhlCd2hfJzWWLJKGsQxyIoerQ4I',
+    y: 'GX6v-nVHjUil78oaukUjxwcuQReAP7Rave_FFo8Z7-0',
   },
 };
 
@@ -110,6 +110,7 @@ export async function installRegionPackFromManifestUrl(
   );
   const routeFeatures = decodeMvtLayer(routesBytes, 'routes');
   const stopFeatures = decodeMvtLayer(stopsBytes, 'stops');
+  assertKnownLineIds(catalogue, routeFeatures, stopFeatures);
   const activePack = buildActivePack(manifest, catalogue, routeFeatures, stopFeatures);
   await commitActiveRegionPack(activePack);
   return activePack;
@@ -129,21 +130,6 @@ export async function readActiveRegionPack(): Promise<ActiveRegionPack | undefin
   }
 }
 
-export async function clearActiveRegionPackForTests(): Promise<void> {
-  const db = await openRegionPackDb();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(regionPackStoreName, 'readwrite');
-      tx.objectStore(regionPackStoreName).delete(activeRegionPackKey);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
 function parseManifest(text: string): RegionPackManifest {
   const candidate = parseJsonRecord(text, 'manifest-schema');
   const manifest = candidate as unknown as RegionPackManifest;
@@ -153,14 +139,28 @@ function parseManifest(text: string): RegionPackManifest {
     !isNonEmptyString(manifest.version) ||
     !isNonEmptyString(manifest.keyId) ||
     !readRecord(manifest.compatibility) ||
+    !isNonEmptyString(manifest.compatibility.minExtensionVersion) ||
+    !isPositiveInteger(manifest.compatibility.maxSchemaVersion) ||
     manifest.compatibility.maxSchemaVersion < supportedRegionPackSchemaVersion ||
     !readRecord(manifest.byteLimits) ||
-    manifest.byteLimits.manifest > maxManifestBytes ||
-    manifest.byteLimits.catalogue > maxCatalogueBytes ||
-    manifest.byteLimits.tile > maxTileBytes ||
-    !readPackFile(manifest.files?.catalogue, 'application/vnd.transitstay.catalogue+json') ||
-    !readPackFile(manifest.files?.routes, 'application/vnd.mapbox-vector-tile') ||
-    !readPackFile(manifest.files?.stops, 'application/vnd.mapbox-vector-tile') ||
+    !isPositiveIntegerWithin(manifest.byteLimits.manifest, maxManifestBytes) ||
+    !isPositiveIntegerWithin(manifest.byteLimits.catalogue, maxCatalogueBytes) ||
+    !isPositiveIntegerWithin(manifest.byteLimits.tile, maxTileBytes) ||
+    !readPackFile(
+      manifest.files?.catalogue,
+      'application/vnd.transitstay.catalogue+json',
+      manifest.byteLimits.catalogue,
+    ) ||
+    !readPackFile(
+      manifest.files?.routes,
+      'application/vnd.mapbox-vector-tile',
+      manifest.byteLimits.tile,
+    ) ||
+    !readPackFile(
+      manifest.files?.stops,
+      'application/vnd.mapbox-vector-tile',
+      manifest.byteLimits.tile,
+    ) ||
     manifest.signature?.alg !== 'ECDSA-P256-SHA256' ||
     !isNonEmptyString(manifest.signature.value)
   ) {
@@ -207,6 +207,9 @@ async function fetchPackFile(
   file: PackFile,
   limit: number,
 ): Promise<Uint8Array> {
+  if (file.bytes > limit) {
+    throw new RegionPackError('file-size');
+  }
   const url = new URL(file.path, manifestUrl);
   const bytes = await fetchBytes(String(url), limit);
   if (bytes.byteLength !== file.bytes) {
@@ -224,9 +227,42 @@ async function fetchBytes(url: string, limit: number): Promise<Uint8Array> {
   if (!response.ok) {
     throw new RegionPackError('fetch');
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > limit) {
-    throw new RegionPackError('file-size');
+  const contentLength = response.headers.get('content-length');
+  if (contentLength !== null) {
+    const declaredLength = Number(contentLength);
+    if (
+      !Number.isSafeInteger(declaredLength) ||
+      declaredLength < 0 ||
+      declaredLength > limit
+    ) {
+      throw new RegionPackError('file-size');
+    }
+  }
+  if (!response.body) {
+    throw new RegionPackError('fetch');
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    totalBytes += value.byteLength;
+    if (totalBytes > limit) {
+      await reader.cancel();
+      throw new RegionPackError('file-size');
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return bytes;
 }
@@ -297,6 +333,40 @@ function buildActivePack(
     keyId: manifest.keyId,
     lines,
   };
+}
+
+function assertKnownLineIds(
+  catalogue: TransitCatalogue,
+  routeFeatures: TileFeature[],
+  stopFeatures: TileFeature[],
+): void {
+  const catalogueIds = new Set(catalogue.lines.map((line) => line.id));
+  const routeIds = new Set<string>();
+  const stopIds = new Set<string>();
+
+  for (const feature of routeFeatures) {
+    if (!catalogueIds.has(feature.lineId) || routeIds.has(feature.lineId)) {
+      throw new RegionPackError('tile-schema');
+    }
+    routeIds.add(feature.lineId);
+  }
+
+  for (const feature of stopFeatures) {
+    if (
+      !catalogueIds.has(feature.lineId) ||
+      !feature.stopId ||
+      stopIds.has(feature.stopId)
+    ) {
+      throw new RegionPackError('tile-schema');
+    }
+    stopIds.add(feature.stopId);
+  }
+
+  for (const line of catalogue.lines) {
+    if (!routeIds.has(line.id)) {
+      throw new RegionPackError('tile-schema');
+    }
+  }
 }
 
 function decodeMvtLayer(
@@ -402,11 +472,22 @@ function readFeature(
   if (geometryType !== expectedGeometryType) {
     throw new RegionPackError('tile-schema');
   }
+  if (layerName === 'stops' && typeof stopId !== 'string') {
+    throw new RegionPackError('tile-schema');
+  }
+
+  const geometry = decodeGeometry(geometryCommands, geometryType);
+  if (
+    (layerName === 'routes' && geometry.length < 2) ||
+    (layerName === 'stops' && geometry.length !== 1)
+  ) {
+    throw new RegionPackError('tile-schema');
+  }
 
   return {
     lineId,
     stopId: typeof stopId === 'string' ? stopId : undefined,
-    geometry: decodeGeometry(geometryCommands, geometryType),
+    geometry,
   };
 }
 
@@ -418,20 +499,50 @@ function decodeGeometry(
   let cursor = 0;
   let x = 0;
   let y = 0;
+  let commandIndex = 0;
+  let sawMoveTo = false;
+  let sawLineTo = false;
   while (cursor < commands.length) {
     const command = commands[cursor++] ?? 0;
     const id = command & 0x7;
     const count = command >> 3;
-    if ((geometryType === 1 && id !== 1) || (geometryType === 2 && ![1, 2].includes(id))) {
+    if (count <= 0) {
       throw new RegionPackError('tile-schema');
     }
+    if (geometryType === 1 && (commandIndex !== 0 || id !== 1 || count !== 1)) {
+      throw new RegionPackError('tile-schema');
+    }
+    if (
+      geometryType === 2 &&
+      ((commandIndex === 0 && (id !== 1 || count !== 1)) ||
+        (commandIndex === 1 && id !== 2) ||
+        commandIndex > 1)
+    ) {
+      throw new RegionPackError('tile-schema');
+    }
+    if (cursor + count * 2 > commands.length) {
+      throw new RegionPackError('tile-schema');
+    }
+    if (id === 1) {
+      sawMoveTo = true;
+    }
+    if (id === 2) {
+      sawLineTo = true;
+    }
     for (let index = 0; index < count; index += 1) {
-      const dx = zigZagDecode(commands[cursor++] ?? 0);
-      const dy = zigZagDecode(commands[cursor++] ?? 0);
+      const dx = zigZagDecode(commands[cursor++] as number);
+      const dy = zigZagDecode(commands[cursor++] as number);
       x += dx;
       y += dy;
+      if (x < 0 || x > 4096 || y < 0 || y > 4096) {
+        throw new RegionPackError('tile-schema');
+      }
       points.push({ x: round((x / 4096) * 100), y: round((y / 4096) * 100) });
     }
+    commandIndex += 1;
+  }
+  if (!sawMoveTo || (geometryType === 2 && !sawLineTo)) {
+    throw new RegionPackError('tile-schema');
   }
   return points;
 }
@@ -531,15 +642,18 @@ function openRegionPackDb(): Promise<IDBDatabase> {
   });
 }
 
-function readPackFile(value: unknown, mediaType: string): value is PackFile {
+function readPackFile(
+  value: unknown,
+  mediaType: string,
+  limit: number,
+): value is PackFile {
   const record = readRecord(value);
   return (
     !!record &&
     isNonEmptyString(record.path) &&
     isNonEmptyString(record.sha256) &&
     /^[0-9a-f]{64}$/.test(record.sha256) &&
-    Number.isInteger(record.bytes) &&
-    Number(record.bytes) > 0 &&
+    isPositiveIntegerWithin(record.bytes, limit) &&
     record.mediaType === mediaType
   );
 }
@@ -563,6 +677,14 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) > 0;
+}
+
+function isPositiveIntegerWithin(value: unknown, limit: number): value is number {
+  return isPositiveInteger(value) && Number(value) <= limit;
 }
 
 function unsignedManifest(manifest: RegionPackManifest): Omit<RegionPackManifest, 'signature'> {

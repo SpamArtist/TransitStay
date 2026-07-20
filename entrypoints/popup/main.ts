@@ -81,9 +81,10 @@ async function enableTarget({
   statusElement.textContent = `TransitStay is enabling ${successNoun}.`;
 
   try {
-    const requiredOrigins =
-      target === 'fixture' ? [origin, FICTIONAL_REGION_PACK_ORIGIN] : [origin];
-    const granted = await ensureOriginsGranted(requiredOrigins);
+    const granted = await ensureOriginsGranted([
+      origin,
+      FICTIONAL_REGION_PACK_ORIGIN,
+    ]);
 
     if (!granted) {
       statusElement.textContent = deniedText;

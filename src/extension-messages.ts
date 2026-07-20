@@ -11,10 +11,6 @@ export const ACTIVATE_TRANSIT_OVERLAY = 'transitstay:activate' as const;
 export const DEACTIVATE_TRANSIT_OVERLAY = 'transitstay:deactivate' as const;
 export const GET_TRANSIT_OVERLAY_STATUS = 'transitstay:status' as const;
 export const GET_ACTIVE_REGION_PACK = 'transitstay:region-pack:get-active' as const;
-export const INSTALL_REGION_PACK_FOR_TESTS =
-  'transitstay:region-pack:install-for-tests' as const;
-export const CLEAR_REGION_PACK_FOR_TESTS =
-  'transitstay:region-pack:clear-for-tests' as const;
 
 export type TransitStayTarget = 'fixture' | 'immobilienscout24';
 
@@ -22,15 +18,7 @@ export type TransitStayMessage =
   | { type: typeof ACTIVATE_TRANSIT_OVERLAY; target?: TransitStayTarget }
   | { type: typeof DEACTIVATE_TRANSIT_OVERLAY; target?: TransitStayTarget }
   | { type: typeof GET_TRANSIT_OVERLAY_STATUS }
-  | { type: typeof GET_ACTIVE_REGION_PACK }
-  | { type: typeof INSTALL_REGION_PACK_FOR_TESTS; manifestUrl: string }
-  | { type: typeof CLEAR_REGION_PACK_FOR_TESTS };
-
-export interface RegionPackInstallResult {
-  ok: boolean;
-  code?: string;
-  lineCount?: number;
-}
+  | { type: typeof GET_ACTIVE_REGION_PACK };
 
 export interface ActivationResult {
   activatedTabs: number;
@@ -77,11 +65,21 @@ export function isTransitStayMessage(
   }
 
   return (
-    message.type === ACTIVATE_TRANSIT_OVERLAY ||
-    message.type === DEACTIVATE_TRANSIT_OVERLAY ||
+    hasValidTarget(message, ACTIVATE_TRANSIT_OVERLAY) ||
+    hasValidTarget(message, DEACTIVATE_TRANSIT_OVERLAY) ||
     message.type === GET_TRANSIT_OVERLAY_STATUS ||
-    message.type === GET_ACTIVE_REGION_PACK ||
-    message.type === INSTALL_REGION_PACK_FOR_TESTS ||
-    message.type === CLEAR_REGION_PACK_FOR_TESTS
+    message.type === GET_ACTIVE_REGION_PACK
+  );
+}
+
+function hasValidTarget(
+  message: { type: unknown; target?: unknown },
+  type: typeof ACTIVATE_TRANSIT_OVERLAY | typeof DEACTIVATE_TRANSIT_OVERLAY,
+): boolean {
+  return (
+    message.type === type &&
+    (message.target === undefined ||
+      message.target === 'fixture' ||
+      message.target === 'immobilienscout24')
   );
 }

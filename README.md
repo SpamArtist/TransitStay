@@ -96,8 +96,9 @@ features.
 Open a desktop ImmobilienScout24 search-results map tab on
 <https://www.immobilienscout24.de>. Select the TransitStay toolbar icon and
 choose **Enable on ImmobilienScout24**. Chrome asks for access to exactly
-`https://www.immobilienscout24.de/*`; the extension does not request broad
-host access at install time.
+`https://www.immobilienscout24.de/*` and the exact Region Pack origin
+`https://static.transitstay.test/*`; the extension does not request broad host
+access at install time.
 
 The live adapter runs in the isolated extension world. It derives a minimal
 Property Map State from DOM geometry only: the visible map rectangle, visible
@@ -126,9 +127,11 @@ To disable or remove the extension itself:
 2. Find TransitStay.
 3. Turn its toggle off, or select **Remove** and confirm.
 
-All state in this slice is volatile. Disabling, removing, reloading, closing,
-or navigating away from the fixture removes extension-owned state and leaves
-the host page functional.
+Overlay and Property Map State in this slice is volatile. The verified active
+Region Pack is persistent in extension-owned IndexedDB until it is replaced or
+the extension storage is cleared. Disabling, removing, reloading, closing, or
+navigating away from the fixture removes extension-owned overlay state and
+leaves the host page functional.
 
 ## Verify
 
@@ -142,10 +145,10 @@ npm test
 The smoke suite builds the unpacked extension, launches Playwright's
 extension-capable Chromium, and verifies packaging, activation, host
 non-interference, teardown, failure isolation, and the public governance
-baseline. Playwright pre-grants the already-declared exact fixture origin in
-its disposable browser profile because browser-chrome permission prompts are
-outside page automation; the production popup still performs the real
-optional-permission request.
+baseline. Playwright pre-grants already-declared exact origins in its
+disposable browser profile when browser-chrome permission prompts are outside
+page automation; the production popup still performs the real
+optional-permission request for the page origin and Region Pack origin.
 
 ## Architecture boundary
 
