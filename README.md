@@ -63,6 +63,34 @@ filter the fictional catalogue by Transit Mode and explicitly select up to four
 Transit Lines for display. It contains no production coordinates, portal data,
 analytics, or network retrieval.
 
+The fixture installs one signed Region Pack from the deterministic static HTTPS
+origin `https://static.transitstay.test/region-packs/fictional-northstar/v1/`.
+Automated tests route that origin to `tests/fixtures/region-pack/`; production
+runtime never ships the private signing key. All identifiers, corridors, and
+coordinates in that pack are fictional and use a test-only 0-100 coordinate
+space.
+
+## Region Pack contract
+
+Region Pack activation is fail-closed. The background service worker fetches
+and verifies the manifest, catalogue, and MVT tiles before committing anything
+to IndexedDB. The content script receives only the active decoded catalogue and
+features.
+
+- Manifest: canonical JSON, schema version `1`, at most 8192 bytes, signed over
+  the canonical manifest without its `signature` field.
+- Signature: `ECDSA-P256-SHA256`; `keyId` selects a bundled P-256 public key.
+- Catalogue: JSON media type `application/vnd.transitstay.catalogue+json`,
+  schema version `1`, at most 16384 bytes. Each Transit Line has `id`, `mode`,
+  `label`, `corridor`, and `#rrggbb` `color`.
+- Tiles: MVT 2.1 media type `application/vnd.mapbox-vector-tile`, at most 32768
+  bytes each. `routes.mvt` contains a `routes` layer with LineString features
+  keyed by `line_id`; `stops.mvt` contains a `stops` layer with Point features
+  keyed by `line_id` and `stop_id`.
+- Activation order: compatibility, signature, declared SHA-256 hashes, declared
+  byte sizes, JSON schemas, MVT version, layer names, and feature schemas all
+  pass before the IndexedDB transaction replaces the active pack.
+
 ## Exercise ImmobilienScout24 manually
 
 Open a desktop ImmobilienScout24 search-results map tab on
@@ -121,8 +149,9 @@ optional-permission request.
 
 ## Architecture boundary
 
-- `entrypoints/background.ts` owns activation and teardown through WXT's
-  browser-neutral `browser` API.
+- `entrypoints/background.ts` owns activation, teardown, Region Pack fetch,
+  signature verification, parsing, MVT decoding, and the atomic IndexedDB
+  commit through WXT's browser-neutral `browser` API.
 - `entrypoints/transit-overlay.ts` is a bundled script injected into the
   browser's isolated world only after optional exact-origin access is granted.
 - The content boundary validates the fixture or live map mount before creating

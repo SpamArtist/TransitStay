@@ -1,8 +1,12 @@
 import {
   DEACTIVATE_TRANSIT_OVERLAY,
+  GET_ACTIVE_REGION_PACK,
   GET_TRANSIT_OVERLAY_STATUS,
   IMMOBILIENSCOUT24_ORIGIN,
   isTransitStayMessage,
+  type ActiveRegionPack,
+  type ActiveTransitLine,
+  type TransitMode,
 } from '../src/extension-messages';
 
 const rootId = 'transitstay-root';
@@ -78,23 +82,6 @@ const adapterContractEvents = [
   'mount-point',
 ] as const;
 
-type TransitMode =
-  | 'scheduled-bus'
-  | 'tram'
-  | 'u-bahn'
-  | 's-bahn'
-  | 'regional-rail'
-  | 'long-distance-intercity-rail';
-
-interface TransitLine {
-  id: string;
-  mode: TransitMode;
-  label: string;
-  corridor: string;
-  color: string;
-  route: ReadonlyArray<{ x: number; y: number }>;
-}
-
 const transitModes: Array<{ id: TransitMode; label: string }> = [
   { id: 'scheduled-bus', label: 'Scheduled bus' },
   { id: 'tram', label: 'Tram' },
@@ -107,93 +94,6 @@ const transitModes: Array<{ id: TransitMode; label: string }> = [
   },
 ];
 
-const transitLines: TransitLine[] = [
-  {
-    id: 'fictional-bus-42',
-    mode: 'scheduled-bus',
-    label: 'Bus 42',
-    corridor: 'North Quay - Linden Park',
-    color: '#d33f49',
-    route: [
-      { x: 18, y: 74 },
-      { x: 34, y: 61 },
-      { x: 50, y: 48 },
-      { x: 67, y: 36 },
-      { x: 82, y: 24 },
-    ],
-  },
-  {
-    id: 'fictional-tram-7',
-    mode: 'tram',
-    label: 'Tram 7',
-    corridor: 'Harbor Loop - Museum Hill',
-    color: '#8b5cf6',
-    route: [
-      { x: 14, y: 22 },
-      { x: 31, y: 27 },
-      { x: 48, y: 34 },
-      { x: 65, y: 45 },
-      { x: 83, y: 51 },
-    ],
-  },
-  {
-    id: 'fictional-u3',
-    mode: 'u-bahn',
-    label: 'U3',
-    corridor: 'Market Gate - Observatory',
-    color: '#0077b6',
-    route: [
-      { x: 24, y: 86 },
-      { x: 34, y: 70 },
-      { x: 45, y: 55 },
-      { x: 55, y: 39 },
-      { x: 66, y: 18 },
-    ],
-  },
-  {
-    id: 'fictional-s8',
-    mode: 's-bahn',
-    label: 'S8',
-    corridor: 'Airport Spur - Lakeside',
-    color: '#15803d',
-    route: [
-      { x: 6, y: 58 },
-      { x: 24, y: 55 },
-      { x: 43, y: 53 },
-      { x: 63, y: 57 },
-      { x: 92, y: 63 },
-    ],
-  },
-  {
-    id: 'fictional-rb12',
-    mode: 'regional-rail',
-    label: 'RB12',
-    corridor: 'Westfield - Pine Junction',
-    color: '#b45309',
-    route: [
-      { x: 9, y: 88 },
-      { x: 27, y: 76 },
-      { x: 44, y: 67 },
-      { x: 63, y: 63 },
-      { x: 88, y: 68 },
-    ],
-  },
-  {
-    id: 'fictional-ic90',
-    mode: 'long-distance-intercity-rail',
-    label: 'IC90',
-    corridor: 'Capital Express - South Terminal',
-    color: '#6d28d9',
-    route: [
-      { x: 4, y: 14 },
-      { x: 24, y: 22 },
-      { x: 45, y: 31 },
-      { x: 68, y: 40 },
-      { x: 96, y: 47 },
-    ],
-  },
-];
-
 const alphaSelectionLimit = 4;
 
 export default defineUnlistedScript(() => {
@@ -201,8 +101,18 @@ export default defineUnlistedScript(() => {
     return;
   }
 
+  void mountTransitStay();
+});
+
+async function mountTransitStay(): Promise<void> {
   const source = createPropertyMapStateSource(window);
   if (!source) {
+    return;
+  }
+
+  const activePack = await readActivePack();
+  if (!activePack) {
+    source.teardown();
     return;
   }
 
@@ -262,6 +172,9 @@ export default defineUnlistedScript(() => {
     root = document.createElement('aside');
     root.id = rootId;
     root.dataset.transitstayOwned = 'true';
+    root.dataset.transitstayPackId = activePack.id;
+    root.dataset.transitstayPackVersion = activePack.version;
+    root.dataset.transitstayPackKeyId = activePack.keyId;
     root.setAttribute('aria-label', 'TransitStay');
     root.style.cssText =
       'all:initial;display:block;pointer-events:none;position:fixed;inset:0;z-index:2147483647';
@@ -448,7 +361,7 @@ export default defineUnlistedScript(() => {
 
     document.documentElement.append(root);
 
-    const selection = new TransitSelectionController(root, shadow, transitLines);
+    const selection = new TransitSelectionController(root, shadow, activePack.lines);
     renderer = new TransitOverlayRenderer(root, mapLayer, selection);
     selection.addEventListener('selection-change', () => {
       renderer?.renderLatest();
@@ -500,7 +413,15 @@ export default defineUnlistedScript(() => {
   } catch {
     teardown();
   }
-});
+}
+
+async function readActivePack(): Promise<ActiveRegionPack | undefined> {
+  try {
+    return await browser.runtime.sendMessage({ type: GET_ACTIVE_REGION_PACK });
+  } catch {
+    return undefined;
+  }
+}
 
 class PropertyMapAdapterEvent extends Event {
   constructor(
@@ -789,7 +710,7 @@ class TransitSelectionController extends EventTarget {
   constructor(
     private readonly root: HTMLElement,
     shadow: ShadowRoot,
-    private readonly lines: TransitLine[],
+    private readonly lines: ActiveTransitLine[],
   ) {
     super();
     const modeList = shadow.querySelector('[data-transitstay-mode-list]');
@@ -814,7 +735,7 @@ class TransitSelectionController extends EventTarget {
     this.render();
   }
 
-  selectedLines(): TransitLine[] {
+  selectedLines(): ActiveTransitLine[] {
     return this.lines.filter((line) => this.selectedLineIds.has(line.id));
   }
 
@@ -1131,7 +1052,7 @@ function readAlignmentMarkers(value: unknown): PropertyMapState['alignmentMarker
 }
 
 function project(
-  point: TransitLine['route'][number],
+  point: ActiveTransitLine['route'][number],
   state: PropertyMapState,
 ): ProjectedPoint {
   const xRatio = (point.x - state.bounds.west) / (state.bounds.east - state.bounds.west);
@@ -1148,7 +1069,7 @@ function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function renderTransitLine(line: TransitLine, state: PropertyMapState): string {
+function renderTransitLine(line: ActiveTransitLine, state: PropertyMapState): string {
   if (!line.route.some((point) => pointIsInBounds(point, state))) {
     return '';
   }
@@ -1157,15 +1078,15 @@ function renderTransitLine(line: TransitLine, state: PropertyMapState): string {
   const routePath = projectedRoute
     .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
     .join(' ');
-  const stops = line.route
-    .flatMap((point, index) => {
-      const projected = projectedRoute[index];
-      if (!projected || !pointIsInBounds(point, state)) {
+  const stops = line.stops
+    .flatMap((stop) => {
+      if (!pointIsInBounds(stop, state)) {
         return [];
       }
+      const projected = project(stop, state);
 
       return [
-        `<circle class="transit-stop" data-transitstay-stop="${line.id}-${index}" cx="${projected.x}" cy="${projected.y}" r="7" stroke="${line.color}"></circle>`,
+        `<circle class="transit-stop" data-transitstay-stop="${stop.id}" cx="${projected.x}" cy="${projected.y}" r="7" stroke="${line.color}"></circle>`,
       ];
     })
     .join('');
@@ -1174,7 +1095,7 @@ function renderTransitLine(line: TransitLine, state: PropertyMapState): string {
 }
 
 function pointIsInBounds(
-  point: TransitLine['route'][number],
+  point: ActiveTransitLine['route'][number],
   state: PropertyMapState,
 ): boolean {
   return (

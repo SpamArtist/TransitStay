@@ -11,6 +11,8 @@ import {
 } from '@playwright/test';
 
 const fixtureUrl = 'http://127.0.0.1:47831';
+const regionPackOrigin = 'https://static.transitstay.test/*';
+const regionPackRoute = 'https://static.transitstay.test/**';
 const liveOrigin = 'https://www.immobilienscout24.de/*';
 const livePageUrl =
   'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
@@ -28,11 +30,13 @@ let extensionId: string;
 let profileDirectory: string;
 let page: Page;
 let liveFixtureHtml: string;
+let regionPackFiles: Map<string, Buffer>;
 
 test.setTimeout(60_000);
 
 test.beforeAll(async () => {
   liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
+  regionPackFiles = await readRegionPackFiles();
   profileDirectory = await mkdtemp(
     path.join(os.tmpdir(), 'transitstay-checkpoint-'),
   );
@@ -57,7 +61,9 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await grantHostAccess(regionPackOrigin);
   await grantHostAccess(liveOrigin);
+  await routeRegionPack();
   await context.route('https://www.immobilienscout24.de/**', async (route) => {
     await route.fulfill({
       body: liveFixtureHtml,
@@ -70,6 +76,7 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
+  await context.unroute(regionPackRoute);
   await context.unroute('https://www.immobilienscout24.de/**');
   await page?.close();
 });
@@ -334,7 +341,41 @@ async function enableLiveOverlay(): Promise<void> {
 async function openPopup(): Promise<Page> {
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(popup.locator('body')).toHaveAttribute(
+    'data-transitstay-popup-ready',
+    'true',
+  );
   return popup;
+}
+
+async function readRegionPackFiles(): Promise<Map<string, Buffer>> {
+  const fileNames = ['manifest.json', 'catalogue.json', 'routes.mvt', 'stops.mvt'];
+  return new Map(
+    await Promise.all(
+      fileNames.map(async (fileName) => [
+        fileName,
+        await readFile(path.join('tests/fixtures/region-pack', fileName)),
+      ] as const),
+    ),
+  );
+}
+
+async function routeRegionPack(): Promise<void> {
+  await context.route(regionPackRoute, async (route) => {
+    const fileName = path.basename(new URL(route.request().url()).pathname);
+    const body = regionPackFiles.get(fileName);
+    if (!body) {
+      await route.fulfill({ status: 404 });
+      return;
+    }
+    await route.fulfill({
+      body,
+      contentType: fileName.endsWith('.json')
+        ? 'application/json; charset=utf-8'
+        : 'application/vnd.mapbox-vector-tile',
+      status: 200,
+    });
+  });
 }
 
 async function selectTransitLine(name: string): Promise<void> {

@@ -10,6 +10,8 @@ import {
 } from '@playwright/test';
 
 const fixtureUrl = 'http://127.0.0.1:47831';
+const regionPackOrigin = 'https://static.transitstay.test/*';
+const regionPackRoute = 'https://static.transitstay.test/**';
 const liveOrigin = 'https://www.immobilienscout24.de/*';
 const livePageUrl =
   'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
@@ -20,9 +22,11 @@ let extensionId: string;
 let profileDirectory: string;
 let fixturePage: Page;
 let liveFixtureHtml: string;
+let regionPackFiles: Map<string, Buffer>;
 
 test.beforeAll(async () => {
   liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
+  regionPackFiles = await readRegionPackFiles();
   profileDirectory = await mkdtemp(
     path.join(tmpdir(), 'transitstay-playwright-'),
   );
@@ -46,6 +50,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await routeRegionPack();
   await grantFixtureAccess();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
@@ -77,6 +82,71 @@ test('installs, activates, and tears down without interfering with the host', as
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('2');
+});
+
+test('installs a signed fictional Region Pack and renders its decoded routes and stops', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-id',
+    'fictional-northstar-region',
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-key-id',
+    'fictional-region-test-key-2026-07',
+  );
+
+  await selectTransitLine('Bus 42');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+  await expect(
+    overlay.locator('[data-transitstay-stop^="fictional-bus-42-stop-"]'),
+  ).toHaveCount(5);
+});
+
+test('rejects invalid Region Pack stages without partial activation', async () => {
+  const cases = [
+    ['manifest-wrong-keyid.json', 'manifest-keyid'],
+    ['manifest-wrong-signature.json', 'manifest-signature'],
+    ['manifest-bad-hash.json', 'file-hash'],
+    ['manifest-bad-size.json', 'file-size'],
+    ['manifest-bad-version.json', 'manifest-version'],
+    ['manifest-bad-schema.json', 'catalogue-schema'],
+    ['manifest-bad-tile.json', 'tile-schema'],
+  ] as const;
+
+  const popup = await openPopup();
+  for (const [manifestName, code] of cases) {
+    await clearRegionPack(popup);
+    await routeRegionPack(manifestName);
+    const result = await installRegionPackForTests(popup);
+    expect(result).toEqual({ ok: false, code });
+    expect(await readActivePackInTests(popup)).toBeNull();
+
+    await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+    await expect(popup.getByRole('status')).toHaveText(
+      'No compatible fictional property map was found. The host remains unchanged.',
+    );
+    await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  }
+  await popup.close();
+});
+
+test('commits Region Pack storage atomically when a later install fails', async () => {
+  const popup = await openPopup();
+  await routeRegionPack();
+  expect(await installRegionPackForTests(popup)).toEqual({ ok: true, lineCount: 6 });
+  expect((await readActivePackInTests(popup))?.id).toBe('fictional-northstar-region');
+
+  await routeRegionPack('manifest-bad-tile.json');
+  expect(await installRegionPackForTests(popup)).toEqual({
+    ok: false,
+    code: 'tile-schema',
+  });
+  const activePack = await readActivePackInTests(popup);
+  expect(activePack?.id).toBe('fictional-northstar-region');
+  expect(activePack?.lines).toHaveLength(6);
+  await popup.close();
 });
 
 test('isolates activation failure from an incompatible host page', async () => {
@@ -424,7 +494,117 @@ test('preserves Transit Selection through viewport changes and temporary absence
 async function openPopup(): Promise<Page> {
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(popup.locator('body')).toHaveAttribute(
+    'data-transitstay-popup-ready',
+    'true',
+  );
   return popup;
+}
+
+async function readRegionPackFiles(): Promise<Map<string, Buffer>> {
+  const fileNames = [
+    'manifest.json',
+    'manifest-wrong-keyid.json',
+    'manifest-wrong-signature.json',
+    'manifest-bad-hash.json',
+    'manifest-bad-size.json',
+    'manifest-bad-version.json',
+    'manifest-bad-schema.json',
+    'manifest-bad-tile.json',
+    'catalogue.json',
+    'bad-catalogue.json',
+    'routes.mvt',
+    'bad-routes.mvt',
+    'stops.mvt',
+  ];
+  return new Map(
+    await Promise.all(
+      fileNames.map(async (fileName) => [
+        fileName,
+        await readFile(path.join('tests/fixtures/region-pack', fileName)),
+      ] as const),
+    ),
+  );
+}
+
+async function routeRegionPack(manifestName = 'manifest.json'): Promise<void> {
+  await context.unroute(regionPackRoute).catch(() => undefined);
+  await context.route(regionPackRoute, async (route) => {
+    const fileName = path.basename(new URL(route.request().url()).pathname);
+    const servedName = fileName === 'manifest.json' ? manifestName : fileName;
+    const body = regionPackFiles.get(servedName);
+    if (!body) {
+      await route.fulfill({ status: 404 });
+      return;
+    }
+    await route.fulfill({
+      body,
+      contentType: servedName.endsWith('.json')
+        ? 'application/json; charset=utf-8'
+        : 'application/vnd.mapbox-vector-tile',
+      status: 200,
+    });
+  });
+}
+
+async function installRegionPackForTests(
+  popup: Page,
+): Promise<{ ok: boolean; code?: string; lineCount?: number }> {
+  return await popup.evaluate(async () => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<unknown>;
+          };
+        };
+      }
+    ).chrome;
+
+    return await chromeApi.runtime.sendMessage({
+      type: 'transitstay:region-pack:install-for-tests',
+      manifestUrl:
+        'https://static.transitstay.test/region-packs/fictional-northstar/v1/manifest.json',
+    });
+  }) as { ok: boolean; code?: string; lineCount?: number };
+}
+
+async function readActivePackInTests(
+  popup: Page,
+): Promise<{ id?: string; lines?: unknown[] } | null> {
+  return await popup.evaluate(async () => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<unknown>;
+          };
+        };
+      }
+    ).chrome;
+
+    return await chromeApi.runtime.sendMessage({
+      type: 'transitstay:region-pack:get-active',
+    });
+  }) as { id?: string; lines?: unknown[] } | null;
+}
+
+async function clearRegionPack(popup: Page): Promise<void> {
+  await popup.evaluate(async () => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<unknown>;
+          };
+        };
+      }
+    ).chrome;
+
+    await chromeApi.runtime.sendMessage({
+      type: 'transitstay:region-pack:clear-for-tests',
+    });
+  });
 }
 
 async function enableOverlay(): Promise<Page> {
@@ -465,6 +645,7 @@ async function selectTransitLine(name: string): Promise<void> {
 
 async function grantFixtureAccess(): Promise<void> {
   await grantHostAccess(`${fixtureUrl}/*`);
+  await grantHostAccess(regionPackOrigin);
 }
 
 async function grantHostAccess(host: string): Promise<void> {
