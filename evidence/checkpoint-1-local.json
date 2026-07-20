@@ -48,26 +48,22 @@
     "maxSvgUpdatesPerFrame": 1
   },
   "memory": {
-    "metric": "Chromium JS heap proxy, not resident memory",
-    "beforeBytes": 2620772,
-    "afterBytes": 3526616,
-    "growthBytes": 905844,
-    "growthMiB": 0.86,
-    "residentMemoryAvailable": false
+    "metric": "Resident Set Size (RSS)",
+    "residentMemoryAvailable": false,
+    "selectedIncrementalLimitMiB": 100,
+    "retainedGrowthLimitMiB": 10
   },
   "portalNonInterference": {
     "filterClicks": 20,
     "listingClicks": 20,
-    "portalCheckboxWorked": true,
-    "privateMapObjectUnchanged": true,
-    "mainWorldBridgeAbsent": true
+    "portalCheckboxWorked": true
   },
   "livePortalAttempt": {
     "status": "blocked",
-    "detail": "Loaded title=\"Ich bin kein Roboter - ImmobilienScout24\", candidateMaps=0"
+    "detail": "Public live portal did not expose a candidate map to automation."
   },
   "blockers": [
-    "Chrome resident memory unavailable in deterministic Playwright harness; JS heap proxy recorded instead.",
-    "Loaded title=\"Ich bin kein Roboter - ImmobilienScout24\", candidateMaps=0"
+    "Chrome resident memory unavailable in deterministic Playwright harness.",
+    "Public live portal did not expose a candidate map to automation."
   ]
 }

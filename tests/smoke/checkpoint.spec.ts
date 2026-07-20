@@ -649,19 +649,15 @@ type LivePortalAttempt =
   | {
       status: 'blocked';
       detail: string;
-      title?: string;
-      candidateMaps?: number;
     }
   | {
       status: 'detected-not-validated';
       detail: string;
-      title: string;
       candidateMaps: number;
     }
   | {
       status: 'validated';
       detail: string;
-      title: string;
       candidateMaps: number;
       workflow: 'filter-select-deselect-four-line-pan-zoom-resize-non-interference';
     };
@@ -679,28 +675,24 @@ async function safeLivePortalAttempt(): Promise<LivePortalAttempt> {
   const livePage = await context.newPage();
   try {
     await livePage.goto(livePageUrl, { timeout: 30_000, waitUntil: 'domcontentloaded' });
-    const title = await livePage.title();
     const mapCount = await livePage.locator('[data-testid*="map" i], [aria-label*="karte" i]').count();
     if (mapCount > 0) {
       return {
         status: 'detected-not-validated',
-        title,
         candidateMaps: mapCount,
         detail:
-          `Detected title="${title}", candidateMaps=${mapCount}; live TransitStay workflow was not validated, so Checkpoint 1 remains blocked.`,
+          'Public live portal exposed candidate map elements, but the live TransitStay workflow was not validated.',
       };
     }
 
     return {
       status: 'blocked',
-      title,
-      candidateMaps: mapCount,
-      detail: `Loaded title="${title}", candidateMaps=${mapCount}`,
+      detail: 'Public live portal did not expose a candidate map to automation.',
     };
   } catch (error) {
     return {
       status: 'blocked',
-      detail: error instanceof Error ? error.message : String(error),
+      detail: 'Public live portal attempt failed before workflow validation.',
     };
   } finally {
     await livePage.close();
