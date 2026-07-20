@@ -3,11 +3,12 @@
 TransitStay helps housing seekers judge accommodation locations by seeing the
 public-transit network in the context of a property search.
 
-This repository currently contains the TransitStay Core walking skeleton from
-GitHub issue #15. It proves a manually installable WXT extension, a
-browser-neutral Manifest V3 background entrypoint, an isolated content-script
-boundary, a persistent Transit Overlay panel, optional exact-origin access, and
-failure-safe teardown. It deliberately contains no production transit data.
+This repository currently contains the TransitStay Core walking skeleton. It
+proves a manually installable WXT extension, a browser-neutral Manifest V3
+background entrypoint, an isolated content-script boundary, a persistent Transit
+Overlay panel, optional exact-origin access for the fictional fixture and
+ImmobilienScout24, and failure-safe teardown. It deliberately contains no
+production transit data.
 
 ## Prerequisites
 
@@ -62,11 +63,34 @@ filter the fictional catalogue by Transit Mode and explicitly select up to four
 Transit Lines for display. It contains no production coordinates, portal data,
 analytics, or network retrieval.
 
+## Exercise ImmobilienScout24 manually
+
+Open a desktop ImmobilienScout24 search-results map tab on
+<https://www.immobilienscout24.de>. Select the TransitStay toolbar icon and
+choose **Enable on ImmobilienScout24**. Chrome asks for access to exactly
+`https://www.immobilienscout24.de/*`; the extension does not request broad
+host access at install time.
+
+The live adapter runs in the isolated extension world. It derives a minimal
+Property Map State from DOM geometry only: the visible map rectangle, visible
+property-marker positions, dimensions, and resize or interaction lifecycle
+signals. It does not read listing text, addresses, account data, user input, or
+retain a private portal JavaScript map object. No main-world bridge is used in
+this slice. If the map shape, marker shape, navigation, teardown, or the
+validated state contract changes, TransitStay removes or clears only its own
+overlay state and leaves the portal usable.
+
+Only fictional Transit Lines render in this build. The automated browser suite
+uses a deterministic local ImmobilienScout24-shaped fixture because reliable
+automation must not depend on portal availability, authentication, CAPTCHA, or
+private renter data.
+
 ## Disable or remove
 
-Choose **Disable on fictional fixture** in the extension popup to remove the
-Transit Overlay and revoke the optional fixture permission. The host controls
-continue working before, during, and after teardown.
+Choose **Disable on fictional fixture** or **Disable on ImmobilienScout24** in
+the extension popup to remove the Transit Overlay and revoke the matching
+optional permission. The host controls continue working before, during, and
+after teardown.
 
 To disable or remove the extension itself:
 
@@ -100,12 +124,15 @@ optional-permission request.
 - `entrypoints/background.ts` owns activation and teardown through WXT's
   browser-neutral `browser` API.
 - `entrypoints/transit-overlay.ts` is a bundled script injected into the
-  browser's isolated world only after optional origin access is granted.
-- The content boundary validates the fictional mount before creating a single
-  extension-owned shadow root. It removes that root on explicit teardown,
-  mount loss, page exit, or extension-context disconnection.
+  browser's isolated world only after optional exact-origin access is granted.
+- The content boundary validates the fixture or live map mount before creating
+  a single extension-owned shadow root. It removes that root on explicit
+  teardown, mount loss, page exit, extension-context disconnection, or invalid
+  Property Map State.
 - The fixture uses a wholly fictional coordinate space and contains no real or
   transformed property or transit information.
+- The live ImmobilienScout24 adapter keeps the boundary state-only and
+  DOM-derived. A main-world bridge has not been proven necessary.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the public/private boundary and DCO
 sign-off process.
