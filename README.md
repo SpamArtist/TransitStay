@@ -55,8 +55,9 @@ node tests/fixtures/serve.mjs
 
 Open <http://127.0.0.1:47831> in Chrome, select the TransitStay toolbar icon,
 and choose **Enable on fictional fixture**. Chrome asks for access to exactly
-`http://127.0.0.1:47831/*`. After approval, the persistent Transit Overlay
-panel appears without changing the fixture's map or controls.
+`http://127.0.0.1:47831/*` and the exact Region Pack origin
+`https://static.transitstay.test/*`. After approval, the persistent Transit
+Overlay panel appears without changing the fixture's map or controls.
 
 This alpha fixture uses wholly fictional Transit Lines and stops. The panel can
 filter the fictional catalogue by Transit Mode and explicitly select up to four

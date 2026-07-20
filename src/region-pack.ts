@@ -76,8 +76,8 @@ const publicKeys: Record<string, JsonWebKey> = {
     ext: true,
     key_ops: ['verify'],
     kty: 'EC',
-    x: 'WP-CyiYu8NGfoVdQVhlCd2hfJzWWLJKGsQxyIoerQ4I',
-    y: 'GX6v-nVHjUil78oaukUjxwcuQReAP7Rave_FFo8Z7-0',
+    x: 'nHerHkztokInJnzjZmJn2oM0Eb6khthyOi8OZBS9Nl4',
+    y: 'bo6Cp0urTQO5PmNTfnYPQJaaZySacky1TRu4n-oFsxU',
   },
 };
 
@@ -94,6 +94,9 @@ export async function installRegionPackFromManifestUrl(
   const manifestBytes = await fetchBytes(manifestUrl, maxManifestBytes);
   const manifestText = new TextDecoder().decode(manifestBytes);
   const manifest = parseManifest(manifestText);
+  if (manifestBytes.byteLength > manifest.byteLimits.manifest) {
+    throw new RegionPackError('file-size');
+  }
   await verifyManifestSignature(manifest);
   assertCompatibility(manifest);
 
@@ -210,7 +213,7 @@ async function fetchPackFile(
   if (file.bytes > limit) {
     throw new RegionPackError('file-size');
   }
-  const url = new URL(file.path, manifestUrl);
+  const url = resolvePackFileUrl(manifestUrl, file.path);
   const bytes = await fetchBytes(String(url), limit);
   if (bytes.byteLength !== file.bytes) {
     throw new RegionPackError('file-size');
@@ -220,6 +223,22 @@ async function fetchPackFile(
     throw new RegionPackError('file-hash');
   }
   return bytes;
+}
+
+function resolvePackFileUrl(manifestUrl: URL, filePath: string): URL {
+  const url = new URL(filePath, manifestUrl);
+  const baseDirectory = manifestUrl.pathname.slice(
+    0,
+    manifestUrl.pathname.lastIndexOf('/') + 1,
+  );
+  if (
+    url.protocol !== 'https:' ||
+    url.origin !== manifestUrl.origin ||
+    !url.pathname.startsWith(baseDirectory)
+  ) {
+    throw new RegionPackError('file-url');
+  }
+  return url;
 }
 
 async function fetchBytes(url: string, limit: number): Promise<Uint8Array> {

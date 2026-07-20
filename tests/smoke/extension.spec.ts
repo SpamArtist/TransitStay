@@ -113,6 +113,9 @@ test('rejects invalid Region Pack stages without partial activation', async () =
     ['manifest-bad-version.json', 'manifest-version'],
     ['manifest-bad-byte-limit-string.json', 'manifest-schema'],
     ['manifest-bad-max-schema-string.json', 'manifest-schema'],
+    ['manifest-manifest-limit-too-small.json', 'file-size'],
+    ['manifest-cross-origin-file.json', 'file-url'],
+    ['manifest-traversal-file.json', 'file-url'],
     ['manifest-bad-schema.json', 'catalogue-schema'],
     ['manifest-bad-routes.json', 'tile-schema'],
     ['manifest-bad-routes-zero-count.json', 'tile-schema'],
@@ -138,7 +141,7 @@ test('rejects invalid Region Pack stages without partial activation', async () =
     );
     expect(await readActivePackInTests(popup)).toBeNull();
     await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
-    expect(code).toMatch(/^(manifest-keyid|manifest-signature|file-hash|file-size|manifest-version|manifest-schema|catalogue-schema|tile-schema)$/);
+    expect(code).toMatch(/^(manifest-keyid|manifest-signature|file-hash|file-size|file-url|manifest-version|manifest-schema|catalogue-schema|tile-schema)$/);
   }
   await popup.close();
 });
@@ -599,6 +602,9 @@ async function readRegionPackFiles(): Promise<Map<string, Buffer>> {
     'manifest-bad-hash.json',
     'manifest-bad-byte-limit-string.json',
     'manifest-bad-max-schema-string.json',
+    'manifest-manifest-limit-too-small.json',
+    'manifest-cross-origin-file.json',
+    'manifest-traversal-file.json',
     'manifest-bad-size.json',
     'manifest-bad-version.json',
     'manifest-bad-schema.json',
