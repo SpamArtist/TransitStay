@@ -57,7 +57,9 @@ test('installs, activates, and tears down without interfering with the host', as
   await expect(overlay).toBeAttached();
   await expect(overlay.getByRole('heading', { name: 'Transit Overlay' })).toBeVisible();
   await expect(overlay).toContainText('Fictional fixture active');
-  await expect(overlay.locator('[data-transitstay-route="fictional-red"]')).toBeAttached();
+  await expect(overlay.getByLabel('Scheduled bus')).toBeVisible();
+  await expect(overlay.getByLabel('Long-distance intercity rail')).toBeVisible();
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('1');
@@ -131,7 +133,8 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
   await enableOverlay();
 
   const overlay = fixturePage.locator('#transitstay-root');
-  const route = overlay.locator('[data-transitstay-route="fictional-red"]');
+  await selectTransitLine('Bus 42');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
   await expect(route).toBeAttached();
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
 
@@ -164,9 +167,10 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
 
 test('keeps transit features display-only and transparent to map pointer input', async () => {
   await enableOverlay();
+  await selectTransitLine('Bus 42');
 
   const overlay = fixturePage.locator('#transitstay-root');
-  const route = overlay.locator('[data-transitstay-route="fictional-red"]');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
   await expect(route).toHaveCSS('pointer-events', 'none');
 
   const box = await route.boundingBox();
@@ -180,13 +184,14 @@ test('keeps transit features display-only and transparent to map pointer input',
 
 test('fails closed for malformed Property Map State without breaking the host', async () => {
   await enableOverlay();
+  await selectTransitLine('Bus 42');
 
   const overlay = fixturePage.locator('#transitstay-root');
-  await expect(overlay.locator('[data-transitstay-route="fictional-red"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
 
   await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
-  await expect(overlay.locator('[data-transitstay-route="fictional-red"]')).toHaveCount(0);
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toHaveCount(0);
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('1');
@@ -194,6 +199,7 @@ test('fails closed for malformed Property Map State without breaking the host', 
 
 test('discards volatile map state during idempotent teardown', async () => {
   const popup = await enableOverlay();
+  await selectTransitLine('Bus 42');
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
   await expect(overlay).toHaveAttribute('data-transitstay-last-path', /M /);
@@ -205,6 +211,72 @@ test('discards volatile map state during idempotent teardown', async () => {
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+});
+
+test('filters the catalogue by Transit Mode without implicitly rendering lines', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await overlay.getByLabel('Scheduled bus').uncheck();
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toHaveCount(0);
+  await expect(overlay.getByRole('button', { name: /Tram 7/ })).toBeVisible();
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+
+  await overlay.getByLabel('Scheduled bus').check();
+  await selectTransitLine('Bus 42');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(1);
+});
+
+test('allows four explicit Transit Line selections and preserves them on a fifth attempt', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Bus 42');
+  await selectTransitLine('Tram 7');
+  await selectTransitLine('U3');
+  await selectTransitLine('S8');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(4);
+
+  await selectTransitLine('RB12');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toHaveCount(0);
+  await expect(overlay.getByRole('status')).toHaveText(
+    'Four Transit Lines are already selected. Deselect one before selecting another.',
+  );
+
+  await selectTransitLine('S8');
+  await selectTransitLine('RB12');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toBeAttached();
+});
+
+test('preserves Transit Selection through viewport changes and temporary absence', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Bus 42');
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+
+  for (let index = 0; index < 9; index += 1) {
+    await fixturePage.getByRole('button', { name: 'Pan east' }).click();
+  }
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toHaveCount(0);
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '1');
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+
+  await fixturePage.getByRole('button', { name: 'Zoom in' }).click();
+  await fixturePage.getByRole('button', { name: 'Resize map' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '1');
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toBeVisible();
 });
 
 async function openPopup(): Promise<Page> {
@@ -229,6 +301,13 @@ async function renderCount(): Promise<number> {
     .locator('#transitstay-root')
     .getAttribute('data-transitstay-render-count');
   return Number(count);
+}
+
+async function selectTransitLine(name: string): Promise<void> {
+  await fixturePage
+    .locator('#transitstay-root')
+    .getByRole('button', { name: new RegExp(name) })
+    .click();
 }
 
 async function grantFixtureAccess(): Promise<void> {
