@@ -2,71 +2,137 @@ import {
   ACTIVATE_TRANSIT_OVERLAY,
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_FIXTURE_ORIGIN,
+  IMMOBILIENSCOUT24_ORIGIN,
   type ActivationResult,
   type TransitStayMessage,
+  type TransitStayTarget,
 } from '../../src/extension-messages';
 
 const enableButton = getButton('enable');
 const disableButton = getButton('disable');
+const enableLiveButton = getButton('enable-live');
+const disableLiveButton = getButton('disable-live');
 const status = document.querySelector<HTMLElement>('[role="status"]');
 
 if (!status) {
   throw new Error('TransitStay popup status is missing');
 }
 
+const statusElement = status;
+
 enableButton.addEventListener('click', async () => {
+  await enableTarget({
+    deniedText: 'Fixture access was not granted.',
+    emptyText:
+      'No compatible fictional property map was found. The host remains unchanged.',
+    origin: FICTIONAL_FIXTURE_ORIGIN,
+    successNoun: 'fixture',
+    target: 'fixture',
+  });
+});
+
+enableLiveButton.addEventListener('click', async () => {
+  await enableTarget({
+    deniedText: 'ImmobilienScout24 access was not granted.',
+    emptyText:
+      'No compatible ImmobilienScout24 property map was found. The portal remains unchanged.',
+    origin: IMMOBILIENSCOUT24_ORIGIN,
+    successNoun: 'ImmobilienScout24',
+    target: 'immobilienscout24',
+  });
+});
+
+disableButton.addEventListener('click', async () => {
+  await disableTarget({
+    failureText:
+      'TransitStay could not complete teardown. Reloading the fixture removes its volatile state.',
+    origin: FICTIONAL_FIXTURE_ORIGIN,
+    successText: 'Transit Overlay disabled and fixture access removed.',
+    target: 'fixture',
+  });
+});
+
+disableLiveButton.addEventListener('click', async () => {
+  await disableTarget({
+    failureText:
+      'TransitStay could not complete teardown. Reloading the portal tab removes its volatile state.',
+    origin: IMMOBILIENSCOUT24_ORIGIN,
+    successText: 'Transit Overlay disabled and ImmobilienScout24 access removed.',
+    target: 'immobilienscout24',
+  });
+});
+
+async function enableTarget({
+  deniedText,
+  emptyText,
+  origin,
+  successNoun,
+  target,
+}: {
+  deniedText: string;
+  emptyText: string;
+  origin: string;
+  successNoun: string;
+  target: TransitStayTarget;
+}): Promise<void> {
   setBusy(true);
 
   try {
-    const granted = await browser.permissions.request({
-      origins: [FICTIONAL_FIXTURE_ORIGIN],
-    });
+    const granted = await browser.permissions.request({ origins: [origin] });
 
     if (!granted) {
-      status.textContent = 'Fixture access was not granted.';
+      statusElement.textContent = deniedText;
       return;
     }
 
     const result = await browser.runtime.sendMessage<
       TransitStayMessage,
       ActivationResult
-    >({ type: ACTIVATE_TRANSIT_OVERLAY });
+    >({ type: ACTIVATE_TRANSIT_OVERLAY, target });
 
     if (result.activatedTabs === 0) {
-      status.textContent =
-        'No compatible fictional property map was found. The host remains unchanged.';
+      statusElement.textContent = emptyText;
       return;
     }
 
     const noun = result.activatedTabs === 1 ? 'tab' : 'tabs';
-    status.textContent = `Transit Overlay enabled on ${result.activatedTabs} fixture ${noun}.`;
+    statusElement.textContent = `Transit Overlay enabled on ${result.activatedTabs} ${successNoun} ${noun}.`;
   } catch {
-    status.textContent =
-      'TransitStay could not activate. The fixture remains unchanged.';
+    statusElement.textContent =
+      target === 'fixture'
+        ? 'TransitStay could not activate. The fixture remains unchanged.'
+        : 'TransitStay could not activate. The portal remains unchanged.';
   } finally {
     setBusy(false);
   }
-});
+}
 
-disableButton.addEventListener('click', async () => {
+async function disableTarget({
+  failureText,
+  origin,
+  successText,
+  target,
+}: {
+  failureText: string;
+  origin: string;
+  successText: string;
+  target: TransitStayTarget;
+}): Promise<void> {
   setBusy(true);
 
   try {
     await browser.runtime.sendMessage<TransitStayMessage, ActivationResult>({
       type: DEACTIVATE_TRANSIT_OVERLAY,
+      target,
     });
-    await browser.permissions.remove({
-      origins: [FICTIONAL_FIXTURE_ORIGIN],
-    });
-    status.textContent =
-      'Transit Overlay disabled and fixture access removed.';
+    await browser.permissions.remove({ origins: [origin] });
+    statusElement.textContent = successText;
   } catch {
-    status.textContent =
-      'TransitStay could not complete teardown. Reloading the fixture removes its volatile state.';
+    statusElement.textContent = failureText;
   } finally {
     setBusy(false);
   }
-});
+}
 
 function getButton(action: string): HTMLButtonElement {
   const button = document.querySelector<HTMLButtonElement>(
@@ -83,4 +149,6 @@ function getButton(action: string): HTMLButtonElement {
 function setBusy(busy: boolean): void {
   enableButton.disabled = busy;
   disableButton.disabled = busy;
+  enableLiveButton.disabled = busy;
+  disableLiveButton.disabled = busy;
 }

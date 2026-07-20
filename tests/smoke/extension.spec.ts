@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -10,14 +10,19 @@ import {
 } from '@playwright/test';
 
 const fixtureUrl = 'http://127.0.0.1:47831';
+const liveOrigin = 'https://www.immobilienscout24.de/*';
+const livePageUrl =
+  'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
 const extensionPath = path.resolve('.output/chrome-mv3');
 
 let context: BrowserContext;
 let extensionId: string;
 let profileDirectory: string;
 let fixturePage: Page;
+let liveFixtureHtml: string;
 
 test.beforeAll(async () => {
+  liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
   profileDirectory = await mkdtemp(
     path.join(tmpdir(), 'transitstay-playwright-'),
   );
@@ -56,7 +61,7 @@ test('installs, activates, and tears down without interfering with the host', as
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
   await expect(overlay.getByRole('heading', { name: 'Transit Overlay' })).toBeVisible();
-  await expect(overlay).toContainText('Fictional fixture active');
+  await expect(overlay).toContainText('Fictional Transit Lines active');
   await expect(overlay.getByLabel('Scheduled bus')).toBeVisible();
   await expect(overlay.getByLabel('Long-distance intercity rail')).toBeVisible();
   await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
@@ -163,6 +168,143 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
     String(initialRenderCount + 3),
   );
   expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+});
+
+test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', async () => {
+  await removeHostAccess(liveOrigin);
+  await context.route('https://www.immobilienscout24.de/**', async (route) => {
+    await route.fulfill({
+      body: liveFixtureHtml,
+      contentType: 'text/html; charset=utf-8',
+      status: 200,
+    });
+  });
+  await fixturePage.goto(livePageUrl);
+  const overlay = fixturePage.locator('#transitstay-root');
+  const privateMapSnapshot = await fixturePage.evaluate(() =>
+    JSON.stringify(
+      (
+        window as typeof window & {
+          privatePortalMapObject: Record<string, unknown>;
+        }
+      ).privatePortalMapObject,
+    ),
+  );
+
+  await expect(overlay).toHaveCount(0);
+  expect(await hasHostAccess(liveOrigin)).toBe(false);
+
+  const popupBeforePermission = await openPopup();
+  const activationWithoutPermission = await popupBeforePermission.evaluate(
+    async () => {
+      const chromeApi = (
+        globalThis as typeof globalThis & {
+          chrome: {
+            runtime: {
+              sendMessage(message: unknown): Promise<unknown>;
+            };
+          };
+        }
+      ).chrome;
+
+      return await chromeApi.runtime.sendMessage({
+        type: 'transitstay:activate',
+        target: 'immobilienscout24',
+      });
+    },
+  );
+  expect(activationWithoutPermission).toEqual({ activatedTabs: 0 });
+  await expect(overlay).toHaveCount(0);
+  await popupBeforePermission.close();
+
+  await grantHostAccess(liveOrigin);
+  const popup = await enableLiveOverlay();
+
+  await selectTransitLine('Bus 42');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
+  await expect(route).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-contract-events',
+    /bounds,zoom,map-dimensions,movement-lifecycle,resize,alignment-markers,mount-point/,
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-contract-movement',
+    'settled',
+  );
+  expect(
+    await fixturePage.evaluate(() =>
+      JSON.stringify(
+        (
+          window as typeof window & {
+            privatePortalMapObject: Record<string, unknown>;
+            transitstayBridge?: unknown;
+          }
+        ).privatePortalMapObject,
+      ),
+    ),
+  ).toBe(privateMapSnapshot);
+  expect(
+    await fixturePage.evaluate(
+      () =>
+        (
+          window as typeof window & {
+            transitstayBridge?: unknown;
+          }
+        ).transitstayBridge,
+    ),
+  ).toBeUndefined();
+
+  const initialPath = await route.getAttribute('d');
+  const initialRenderCount = await renderCount();
+  await fixturePage.getByRole('button', { name: 'Live pan' }).click();
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-contract-movement',
+    'moving',
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-render-count',
+    String(initialRenderCount),
+  );
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(initialPath);
+    expect(await renderCount()).toBe(initialRenderCount + 1);
+  }).toPass();
+  await fixturePage.waitForTimeout(120);
+  expect(await renderCount()).toBe(initialRenderCount + 1);
+  const pannedPath = await route.getAttribute('d');
+
+  await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(pannedPath);
+  }).toPass();
+  const zoomedPath = await route.getAttribute('d');
+
+  await fixturePage.getByRole('button', { name: 'Live resize' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+  }).toPass();
+
+  await fixturePage.getByRole('button', { name: /Filter/ }).click();
+  await expect(fixturePage.locator('#filter span')).toHaveText('1');
+  await fixturePage.getByRole('button', { name: /Listing inspect/ }).click();
+  await expect(fixturePage.locator('#listing span')).toHaveText('1');
+  await fixturePage.getByLabel('Portal filter').check();
+  await expect(fixturePage.getByLabel('Portal filter')).toBeChecked();
+  await fixturePage.getByRole('link', { name: 'Navigation link' }).click();
+  await expect(fixturePage).toHaveURL(/#details$/);
+
+  await fixturePage.getByRole('button', { name: 'Remove live map' }).click();
+  await expect(overlay).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Filter/ }).click();
+  await expect(fixturePage.locator('#filter span')).toHaveText('2');
+
+  await popup.getByRole('button', { name: 'Disable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay disabled and ImmobilienScout24 access removed.',
+  );
+  expect(await hasHostAccess(liveOrigin)).toBe(false);
+  await context.unroute('https://www.immobilienscout24.de/**');
 });
 
 test('keeps transit features display-only and transparent to map pointer input', async () => {
@@ -296,6 +438,17 @@ async function enableOverlay(): Promise<Page> {
   return popup;
 }
 
+async function enableLiveOverlay(): Promise<Page> {
+  const popup = await openPopup();
+
+  await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
+  );
+
+  return popup;
+}
+
 async function renderCount(): Promise<number> {
   const count = await fixturePage
     .locator('#transitstay-root')
@@ -311,10 +464,57 @@ async function selectTransitLine(name: string): Promise<void> {
 }
 
 async function grantFixtureAccess(): Promise<void> {
+  await grantHostAccess(`${fixtureUrl}/*`);
+}
+
+async function grantHostAccess(host: string): Promise<void> {
+  if (host === liveOrigin) {
+    const extensionsPage = await context.newPage();
+    await extensionsPage.goto('chrome://extensions');
+    await extensionsPage.evaluate(async ({ id, livePageUrl }) => {
+      const chromeApi = (
+        globalThis as typeof globalThis & {
+          chrome: {
+            developerPrivate: {
+              HostAccess: { ON_SPECIFIC_SITES: string };
+              updateSiteAccess(
+                site: string,
+                updates: Array<{ id: string; siteAccess: string }>,
+                callback: () => void,
+              ): void;
+            };
+            runtime: { lastError?: { message?: string } };
+          };
+        }
+      ).chrome;
+
+      await new Promise<void>((resolve, reject) => {
+        chromeApi.developerPrivate.updateSiteAccess(
+          livePageUrl,
+          [
+            {
+              id,
+              siteAccess: chromeApi.developerPrivate.HostAccess.ON_SPECIFIC_SITES,
+            },
+          ],
+          () => {
+            const error = chromeApi.runtime.lastError;
+            if (error) {
+              reject(new Error(error.message ?? 'Could not grant live access'));
+            } else {
+              resolve();
+            }
+          },
+        );
+      });
+    }, { id: extensionId, livePageUrl });
+    await extensionsPage.close();
+    return;
+  }
   const extensionsPage = await context.newPage();
   await extensionsPage.goto('chrome://extensions');
   await extensionsPage.evaluate(
-    async ({ id, host }) => {
+    async ({ id, hostCandidates }) => {
       const chromeApi = (
         globalThis as typeof globalThis & {
           chrome: {
@@ -330,20 +530,117 @@ async function grantFixtureAccess(): Promise<void> {
         }
       ).chrome;
 
-      await new Promise<void>((resolve, reject) => {
-        chromeApi.developerPrivate.addHostPermission(id, host, () => {
-          const error = chromeApi.runtime.lastError;
-          if (error) {
-            reject(new Error(error.message ?? 'Could not grant fixture access'));
-          } else {
-            resolve();
-          }
+      const errors: string[] = [];
+      let accepted = false;
+      for (const requestedHost of hostCandidates) {
+        const granted = await new Promise<boolean>((resolve) => {
+          chromeApi.developerPrivate.addHostPermission(id, requestedHost, () => {
+            const error = chromeApi.runtime.lastError;
+            if (error) {
+              errors.push(`${requestedHost}: ${error.message ?? 'unknown'}`);
+              resolve(false);
+            } else {
+              resolve(true);
+            }
+          });
         });
-      });
+        if (granted) {
+          accepted = true;
+        }
+      }
+
+      if (!accepted) {
+        throw new Error(`Could not grant host access: ${errors.join('; ')}`);
+      }
     },
-    { host: `${fixtureUrl}/*`, id: extensionId },
+    { hostCandidates: hostPermissionCandidates(host), id: extensionId },
   );
   await extensionsPage.close();
+}
+
+function hostPermissionCandidates(host: string): string[] {
+  const url = new URL(host.replace(/\*$/, ''));
+  return Array.from(
+    new Set([
+      host,
+      host.replace(/\*$/, ''),
+      host.replace(/\/\*$/, ''),
+      host.replace(/\/\*$/, '/'),
+      url.origin,
+      url.host,
+      `${url.protocol}//${url.host}/*`,
+      ...(url.host === 'www.immobilienscout24.de' ? [livePageUrl] : []),
+    ]),
+  );
+}
+
+async function removeHostAccess(host: string): Promise<void> {
+  const popup = await openPopup();
+  await popup.evaluate(async (origin) => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          permissions: {
+            remove(
+              permissions: { origins: string[] },
+              callback: (removed: boolean) => void,
+            ): void;
+          };
+          runtime: { lastError?: { message?: string } };
+        };
+      }
+    ).chrome;
+
+    await new Promise<void>((resolve, reject) => {
+      chromeApi.permissions.remove({ origins: [origin] }, () => {
+        const error = chromeApi.runtime.lastError;
+        if (error) {
+          reject(new Error(error.message ?? 'Could not remove host access'));
+        } else {
+          resolve();
+        }
+      });
+    });
+  }, host);
+  await popup.close();
+}
+
+async function hasHostAccess(host: string): Promise<boolean> {
+  const candidates = hostPermissionCandidates(host);
+  const extensionsPage = await context.newPage();
+  await extensionsPage.goto('chrome://extensions');
+  const hasAccess = await extensionsPage.evaluate(async ({ candidates, extensionId }) => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          management: {
+            get(
+              extensionId: string,
+              callback: (info: { hostPermissions?: string[] }) => void,
+            ): void;
+          };
+          runtime: { lastError?: { message?: string } };
+        };
+      }
+    ).chrome;
+
+    return await new Promise<boolean>((resolve, reject) => {
+      chromeApi.management.get(extensionId, (info) => {
+        const error = chromeApi.runtime.lastError;
+        if (error) {
+          reject(new Error(error.message ?? 'Could not list extension access'));
+        } else {
+          resolve(
+            candidates.some(
+              (candidate) => info.hostPermissions?.includes(candidate) === true,
+            ),
+          );
+        }
+      });
+    });
+  }, { candidates, extensionId });
+  await extensionsPage.close();
+  return hasAccess;
 }
 
 async function setExtensionEnabled(enabled: boolean): Promise<void> {
