@@ -2,6 +2,7 @@
 
 - After every successful issue completion, create commit(s) automatically without waiting for me to ask.
 - Use small, task-scoped commits.
+- [$caveman](/Users/xbotpc/.agents/skills/caveman/SKILL.md) ultra to write commits
 - Stage only files changed for the current task; never include unrelated files.
 - Unrelated modified or untracked files are not a blocker for committing task changes.
 - If unrelated modified files exist, exclude them from commit.
