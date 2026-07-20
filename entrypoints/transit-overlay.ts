@@ -41,13 +41,123 @@ interface ProjectedPoint {
   y: number;
 }
 
-const fictionalRoute = [
-  { x: 18, y: 74 },
-  { x: 34, y: 61 },
-  { x: 50, y: 48 },
-  { x: 67, y: 36 },
-  { x: 82, y: 24 },
-] as const;
+type TransitMode =
+  | 'scheduled-bus'
+  | 'tram'
+  | 'u-bahn'
+  | 's-bahn'
+  | 'regional-rail'
+  | 'long-distance-intercity-rail';
+
+interface TransitLine {
+  id: string;
+  mode: TransitMode;
+  label: string;
+  corridor: string;
+  color: string;
+  route: ReadonlyArray<{ x: number; y: number }>;
+}
+
+const transitModes: Array<{ id: TransitMode; label: string }> = [
+  { id: 'scheduled-bus', label: 'Scheduled bus' },
+  { id: 'tram', label: 'Tram' },
+  { id: 'u-bahn', label: 'U-Bahn' },
+  { id: 's-bahn', label: 'S-Bahn' },
+  { id: 'regional-rail', label: 'Regional rail' },
+  {
+    id: 'long-distance-intercity-rail',
+    label: 'Long-distance intercity rail',
+  },
+];
+
+const transitLines: TransitLine[] = [
+  {
+    id: 'fictional-bus-42',
+    mode: 'scheduled-bus',
+    label: 'Bus 42',
+    corridor: 'North Quay - Linden Park',
+    color: '#d33f49',
+    route: [
+      { x: 18, y: 74 },
+      { x: 34, y: 61 },
+      { x: 50, y: 48 },
+      { x: 67, y: 36 },
+      { x: 82, y: 24 },
+    ],
+  },
+  {
+    id: 'fictional-tram-7',
+    mode: 'tram',
+    label: 'Tram 7',
+    corridor: 'Harbor Loop - Museum Hill',
+    color: '#8b5cf6',
+    route: [
+      { x: 14, y: 22 },
+      { x: 31, y: 27 },
+      { x: 48, y: 34 },
+      { x: 65, y: 45 },
+      { x: 83, y: 51 },
+    ],
+  },
+  {
+    id: 'fictional-u3',
+    mode: 'u-bahn',
+    label: 'U3',
+    corridor: 'Market Gate - Observatory',
+    color: '#0077b6',
+    route: [
+      { x: 24, y: 86 },
+      { x: 34, y: 70 },
+      { x: 45, y: 55 },
+      { x: 55, y: 39 },
+      { x: 66, y: 18 },
+    ],
+  },
+  {
+    id: 'fictional-s8',
+    mode: 's-bahn',
+    label: 'S8',
+    corridor: 'Airport Spur - Lakeside',
+    color: '#15803d',
+    route: [
+      { x: 6, y: 58 },
+      { x: 24, y: 55 },
+      { x: 43, y: 53 },
+      { x: 63, y: 57 },
+      { x: 92, y: 63 },
+    ],
+  },
+  {
+    id: 'fictional-rb12',
+    mode: 'regional-rail',
+    label: 'RB12',
+    corridor: 'Westfield - Pine Junction',
+    color: '#b45309',
+    route: [
+      { x: 9, y: 88 },
+      { x: 27, y: 76 },
+      { x: 44, y: 67 },
+      { x: 63, y: 63 },
+      { x: 88, y: 68 },
+    ],
+  },
+  {
+    id: 'fictional-ic90',
+    mode: 'long-distance-intercity-rail',
+    label: 'IC90',
+    corridor: 'Capital Express - South Terminal',
+    color: '#6d28d9',
+    route: [
+      { x: 4, y: 14 },
+      { x: 24, y: 22 },
+      { x: 45, y: 31 },
+      { x: 68, y: 40 },
+      { x: 96, y: 47 },
+    ],
+  },
+];
+
+const alphaSelectionLimit = 4;
 
 export default defineUnlistedScript(() => {
   if (document.getElementById(rootId)) {
@@ -130,15 +240,15 @@ export default defineUnlistedScript(() => {
         }
         .transit-route {
           fill: none;
-          stroke: #d33f49;
           stroke-linecap: round;
           stroke-linejoin: round;
           stroke-width: 6;
+          pointer-events: none;
         }
         .transit-stop {
           fill: #ffffff;
-          stroke: #d33f49;
           stroke-width: 3;
+          pointer-events: none;
         }
         .panel {
           background: #102a43;
@@ -148,11 +258,11 @@ export default defineUnlistedScript(() => {
           color: #f0f4f8;
           font-family: Inter, ui-sans-serif, system-ui, sans-serif;
           padding: 16px;
-          pointer-events: none;
+          pointer-events: auto;
           position: fixed;
           right: 20px;
           top: 20px;
-          width: 230px;
+          width: 280px;
         }
         .eyebrow {
           color: #9fb3c8;
@@ -186,6 +296,89 @@ export default defineUnlistedScript(() => {
           line-height: 1.4;
           margin: 10px 0 0;
         }
+        .section-title {
+          color: #d9e2ec;
+          font-size: 12px;
+          font-weight: 700;
+          margin: 14px 0 8px;
+        }
+        .mode-grid {
+          display: grid;
+          gap: 6px;
+          grid-template-columns: 1fr;
+        }
+        .mode-option {
+          align-items: center;
+          color: #f0f4f8;
+          display: flex;
+          font-size: 12px;
+          gap: 7px;
+          line-height: 1.25;
+        }
+        .mode-option input {
+          accent-color: #4fd1a5;
+          height: 14px;
+          margin: 0;
+          width: 14px;
+        }
+        .line-list {
+          display: grid;
+          gap: 7px;
+        }
+        .line-button {
+          align-items: center;
+          background: rgba(255, 255, 255, 0.08);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          border-radius: 6px;
+          color: #f0f4f8;
+          cursor: pointer;
+          display: grid;
+          gap: 2px;
+          grid-template-columns: 10px 1fr auto;
+          min-height: 44px;
+          padding: 7px 8px;
+          text-align: left;
+        }
+        .line-button[aria-pressed="true"] {
+          background: rgba(79, 209, 165, 0.18);
+          border-color: rgba(79, 209, 165, 0.8);
+        }
+        .line-button:focus-visible {
+          outline: 2px solid #f0f4f8;
+          outline-offset: 2px;
+        }
+        .swatch {
+          border-radius: 50%;
+          height: 10px;
+          width: 10px;
+        }
+        .line-main {
+          font-size: 12px;
+          font-weight: 700;
+        }
+        .line-sub {
+          color: #bcccdc;
+          font-size: 10px;
+          line-height: 1.25;
+        }
+        .line-state {
+          color: #9fb3c8;
+          font-size: 10px;
+          font-weight: 700;
+        }
+        .selected-list {
+          color: #bcccdc;
+          font-size: 11px;
+          line-height: 1.35;
+          margin: 8px 0 0;
+        }
+        .limit-message {
+          color: #ffd166;
+          font-size: 11px;
+          line-height: 1.35;
+          margin: 8px 0 0;
+          min-height: 30px;
+        }
       </style>
       <svg
         aria-hidden="true"
@@ -196,7 +389,14 @@ export default defineUnlistedScript(() => {
         <p class="eyebrow">TransitStay</p>
         <h2>Transit Overlay</h2>
         <p class="state"><span class="dot"></span>Fictional fixture active</p>
-        <p class="note">Walking skeleton only. One fictional line is displayed.</p>
+        <p class="section-title">Transit Modes</p>
+        <div class="mode-grid" data-transitstay-mode-list></div>
+        <p class="section-title">Transit Lines</p>
+        <div class="line-list" data-transitstay-line-list></div>
+        <p class="section-title">Selected Transit Lines</p>
+        <p class="selected-list" data-transitstay-selected-list>None selected</p>
+        <p class="limit-message" role="status" data-transitstay-limit-message></p>
+        <p class="note">Select up to four fictional Transit Lines.</p>
       </section>
     `;
 
@@ -204,10 +404,18 @@ export default defineUnlistedScript(() => {
     if (!(mapLayer instanceof SVGSVGElement)) {
       throw new Error('TransitStay map layer is missing');
     }
+    const panel = shadow.querySelector('.panel');
+    if (!(panel instanceof HTMLElement)) {
+      throw new Error('TransitStay panel is missing');
+    }
 
     document.documentElement.append(root);
 
-    renderer = new TransitOverlayRenderer(root, mapLayer);
+    const selection = new TransitSelectionController(root, shadow, transitLines);
+    renderer = new TransitOverlayRenderer(root, mapLayer, selection);
+    selection.addEventListener('selection-change', () => {
+      renderer?.renderLatest();
+    });
     adapter = new PropertyMapAdapter(window, () => {
       renderer?.failClosed();
     });
@@ -336,33 +544,42 @@ class PropertyMapAdapter extends EventTarget {
 
 class TransitOverlayRenderer {
   private renderCount = 0;
+  private latestState: PropertyMapState | undefined;
 
   constructor(
     private readonly root: HTMLElement,
     private readonly mapLayer: SVGSVGElement,
+    private readonly selection: TransitSelectionController,
   ) {}
 
   renderSettled(state: PropertyMapState): void {
-    const projectedRoute = fictionalRoute.map((point) => project(point, state));
-    const routePath = projectedRoute
-      .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
-      .join(' ');
-    const stops = projectedRoute
-      .map(
-        (point, index) =>
-          `<circle class="transit-stop" data-transitstay-stop="${index}" cx="${point.x}" cy="${point.y}" r="7"></circle>`,
-      )
-      .join('');
+    this.latestState = state;
+    this.renderLatest();
+  }
+
+  renderLatest(): void {
+    const state = this.latestState;
+    if (!state) {
+      return;
+    }
 
     this.mapLayer.setAttribute(
       'viewBox',
       `0 0 ${window.innerWidth} ${window.innerHeight}`,
     );
-    this.mapLayer.innerHTML = `<path class="transit-route" data-transitstay-route="fictional-red" d="${routePath}"></path>${stops}`;
+    const renderedLines = this.selection
+      .selectedLines()
+      .map((line) => renderTransitLine(line, state))
+      .join('');
+    this.mapLayer.innerHTML = renderedLines;
     this.renderCount += 1;
     this.root.dataset.transitstayRenderCount = String(this.renderCount);
     this.root.dataset.transitstayState = 'aligned';
-    this.root.dataset.transitstayLastPath = routePath;
+    this.root.dataset.transitstayLastPath = Array.from(
+      this.mapLayer.querySelectorAll('[data-transitstay-route]'),
+    )
+      .map((route) => route.getAttribute('d') ?? '')
+      .join(' ');
   }
 
   failClosed(): void {
@@ -374,6 +591,149 @@ class TransitOverlayRenderer {
   teardown(): void {
     this.mapLayer.innerHTML = '';
     this.root.replaceChildren();
+  }
+}
+
+class TransitSelectionController extends EventTarget {
+  private readonly activeModes = new Set<TransitMode>(
+    transitModes.map(({ id }) => id),
+  );
+  private readonly selectedLineIds = new Set<string>();
+  private readonly modeList: HTMLElement;
+  private readonly lineList: HTMLElement;
+  private readonly selectedList: HTMLElement;
+  private readonly limitMessage: HTMLElement;
+
+  constructor(
+    private readonly root: HTMLElement,
+    shadow: ShadowRoot,
+    private readonly lines: TransitLine[],
+  ) {
+    super();
+    const modeList = shadow.querySelector('[data-transitstay-mode-list]');
+    const lineList = shadow.querySelector('[data-transitstay-line-list]');
+    const selectedList = shadow.querySelector('[data-transitstay-selected-list]');
+    const limitMessage = shadow.querySelector('[data-transitstay-limit-message]');
+    if (
+      !(modeList instanceof HTMLElement) ||
+      !(lineList instanceof HTMLElement) ||
+      !(selectedList instanceof HTMLElement) ||
+      !(limitMessage instanceof HTMLElement)
+    ) {
+      throw new Error('TransitStay selection controls are missing');
+    }
+
+    this.modeList = modeList;
+    this.lineList = lineList;
+    this.selectedList = selectedList;
+    this.limitMessage = limitMessage;
+    this.modeList.addEventListener('change', this.handleModeChange);
+    this.lineList.addEventListener('click', this.handleLineClick);
+    this.render();
+  }
+
+  selectedLines(): TransitLine[] {
+    return this.lines.filter((line) => this.selectedLineIds.has(line.id));
+  }
+
+  private readonly handleModeChange = (event: Event): void => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) {
+      return;
+    }
+
+    const mode = input.dataset.transitstayMode as TransitMode | undefined;
+    if (!mode) {
+      return;
+    }
+
+    if (input.checked) {
+      this.activeModes.add(mode);
+    } else {
+      this.activeModes.delete(mode);
+    }
+    this.limitMessage.textContent = '';
+    this.render();
+  };
+
+  private readonly handleLineClick = (event: Event): void => {
+    const button = (event.target as Element | null)?.closest(
+      '[data-transitstay-line]',
+    );
+    if (!(button instanceof HTMLButtonElement)) {
+      return;
+    }
+
+    const lineId = button.dataset.transitstayLine;
+    if (!lineId) {
+      return;
+    }
+
+    if (this.selectedLineIds.has(lineId)) {
+      this.selectedLineIds.delete(lineId);
+      this.limitMessage.textContent = '';
+      this.render();
+      this.dispatchEvent(new Event('selection-change'));
+      return;
+    }
+
+    if (this.selectedLineIds.size >= alphaSelectionLimit) {
+      this.limitMessage.textContent =
+        'Four Transit Lines are already selected. Deselect one before selecting another.';
+      this.render();
+      return;
+    }
+
+    this.selectedLineIds.add(lineId);
+    this.limitMessage.textContent = '';
+    this.render();
+    this.dispatchEvent(new Event('selection-change'));
+  };
+
+  private render(): void {
+    this.modeList.innerHTML = transitModes
+      .map(
+        (mode) => `
+          <label class="mode-option">
+            <input
+              type="checkbox"
+              data-transitstay-mode="${mode.id}"
+              ${this.activeModes.has(mode.id) ? 'checked' : ''}
+            />
+            ${mode.label}
+          </label>
+        `,
+      )
+      .join('');
+    const availableLines = this.lines.filter((line) =>
+      this.activeModes.has(line.mode),
+    );
+    this.lineList.innerHTML = availableLines
+      .map((line) => {
+        const selected = this.selectedLineIds.has(line.id);
+        return `
+          <button
+            type="button"
+            class="line-button"
+            data-transitstay-line="${line.id}"
+            aria-pressed="${selected}"
+          >
+            <span class="swatch" style="background:${line.color}"></span>
+            <span>
+              <span class="line-main">${line.label}</span>
+              <span class="line-sub">${modeLabel(line.mode)} - ${line.corridor}</span>
+            </span>
+            <span class="line-state">${selected ? 'Selected' : 'Select'}</span>
+          </button>
+        `;
+      })
+      .join('');
+    const selectedLines = this.selectedLines();
+    this.selectedList.textContent =
+      selectedLines.length === 0
+        ? 'None selected'
+        : selectedLines.map((line) => line.label).join(', ');
+    this.root.dataset.transitstaySelectionCount = String(selectedLines.length);
   }
 }
 
@@ -463,7 +823,7 @@ function readAlignmentMarkers(value: unknown): PropertyMapState['alignmentMarker
 }
 
 function project(
-  point: (typeof fictionalRoute)[number],
+  point: TransitLine['route'][number],
   state: PropertyMapState,
 ): ProjectedPoint {
   const xRatio = (point.x - state.bounds.west) / (state.bounds.east - state.bounds.west);
@@ -478,4 +838,45 @@ function project(
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function renderTransitLine(line: TransitLine, state: PropertyMapState): string {
+  if (!line.route.some((point) => pointIsInBounds(point, state))) {
+    return '';
+  }
+
+  const projectedRoute = line.route.map((point) => project(point, state));
+  const routePath = projectedRoute
+    .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
+    .join(' ');
+  const stops = line.route
+    .flatMap((point, index) => {
+      const projected = projectedRoute[index];
+      if (!projected || !pointIsInBounds(point, state)) {
+        return [];
+      }
+
+      return [
+        `<circle class="transit-stop" data-transitstay-stop="${line.id}-${index}" cx="${projected.x}" cy="${projected.y}" r="7" stroke="${line.color}"></circle>`,
+      ];
+    })
+    .join('');
+
+  return `<path class="transit-route" data-transitstay-route="${line.id}" d="${routePath}" stroke="${line.color}"></path>${stops}`;
+}
+
+function pointIsInBounds(
+  point: TransitLine['route'][number],
+  state: PropertyMapState,
+): boolean {
+  return (
+    point.x >= state.bounds.west &&
+    point.x <= state.bounds.east &&
+    point.y >= state.bounds.north &&
+    point.y <= state.bounds.south
+  );
+}
+
+function modeLabel(mode: TransitMode): string {
+  return transitModes.find(({ id }) => id === mode)?.label ?? mode;
 }
