@@ -1,0 +1,478 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  chromium,
+  expect,
+  type BrowserContext,
+  type Page,
+  test,
+} from '@playwright/test';
+
+const fixtureUrl = 'http://127.0.0.1:47831';
+const liveOrigin = 'https://www.immobilienscout24.de/*';
+const livePageUrl =
+  'https://www.immobilienscout24.de/Suche/de/bayern/muenchen/wohnung-mieten?enteredFrom=result_list';
+const extensionPath = path.resolve('.output/chrome-mv3');
+const evidencePath = path.resolve('evidence/checkpoint-1-local.json');
+const movementCycles = 20;
+
+let context: BrowserContext;
+let extensionId: string;
+let profileDirectory: string;
+let page: Page;
+let liveFixtureHtml: string;
+
+test.beforeAll(async () => {
+  liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
+  profileDirectory = await mkdtemp(
+    path.join(os.tmpdir(), 'transitstay-checkpoint-'),
+  );
+  context = await chromium.launchPersistentContext(profileDirectory, {
+    channel: 'chromium',
+    headless: true,
+    args: [
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
+      '--js-flags=--expose-gc',
+    ],
+  });
+
+  let [serviceWorker] = context.serviceWorkers();
+  serviceWorker ??= await context.waitForEvent('serviceworker');
+  extensionId = new URL(serviceWorker.url()).host;
+});
+
+test.afterAll(async () => {
+  await context.close();
+  await rm(profileDirectory, { force: true, recursive: true });
+});
+
+test.beforeEach(async () => {
+  await grantHostAccess(liveOrigin);
+  await context.route('https://www.immobilienscout24.de/**', async (route) => {
+    await route.fulfill({
+      body: liveFixtureHtml,
+      contentType: 'text/html; charset=utf-8',
+      status: 200,
+    });
+  });
+  page = await context.newPage();
+  await page.goto(livePageUrl);
+});
+
+test.afterEach(async () => {
+  await context.unroute('https://www.immobilienscout24.de/**');
+  await page?.close();
+});
+
+test('records Checkpoint 1 synchronization evidence', async () => {
+  const disabledBaseline = await measureDisabledExtensionBaseline();
+  const popup = await enableLiveOverlay();
+  const overlay = page.locator('#transitstay-root');
+  await expect(overlay).toBeAttached();
+
+  const privateMapSnapshot = await page.evaluate(() =>
+    JSON.stringify(
+      (
+        window as typeof window & {
+          privatePortalMapObject: Record<string, unknown>;
+        }
+      ).privatePortalMapObject,
+    ),
+  );
+
+  await overlay.getByLabel('Long-distance intercity rail').uncheck();
+  await expect(overlay.getByRole('button', { name: /IC90/ })).toHaveCount(0);
+  await overlay.getByLabel('Long-distance intercity rail').check();
+
+  await selectTransitLine('Bus 42');
+  await selectTransitLine('Tram 7');
+  await selectTransitLine('U3');
+  await selectTransitLine('S8');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(4);
+
+  await selectTransitLine('RB12');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toHaveCount(0);
+
+  await selectTransitLine('S8');
+  await selectTransitLine('RB12');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toBeAttached();
+
+  const heapBefore = await collectHeapBytes(page);
+  const renderCountBefore = await renderCount();
+  const frameWorkValues: number[] = [];
+  const svgUpdateValues: number[] = [];
+  const settledErrors: number[] = [];
+
+  for (let cycle = 0; cycle < movementCycles; cycle += 1) {
+    await performMovement('Live pan');
+    await performMovement('Live zoom');
+    await performMovement('Live resize');
+
+    frameWorkValues.push(await numberDataset('transitstayLastFrameWorkMs'));
+    svgUpdateValues.push(await numberDataset('transitstayMaxSvgUpdatesPerFrame'));
+    settledErrors.push(await settledProjectionErrorPx());
+    await page.getByRole('button', { name: /Filter/ }).click();
+    await page.getByRole('button', { name: /Listing inspect/ }).click();
+  }
+
+  const heapAfter = await collectHeapBytes(page);
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(4);
+  await expect(page.locator('#filter span')).toHaveText(String(movementCycles));
+  await expect(page.locator('#listing span')).toHaveText(String(movementCycles));
+  await page.getByLabel('Portal filter').check();
+  await expect(page.getByLabel('Portal filter')).toBeChecked();
+  expect(
+    await page.evaluate(() =>
+      JSON.stringify(
+        (
+          window as typeof window & {
+            privatePortalMapObject: Record<string, unknown>;
+            transitstayBridge?: unknown;
+          }
+        ).privatePortalMapObject,
+      ),
+    ),
+  ).toBe(privateMapSnapshot);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as typeof window & {
+            transitstayBridge?: unknown;
+          }
+        ).transitstayBridge,
+    ),
+  ).toBeUndefined();
+
+  const renderCountAfter = await renderCount();
+  const maxFrameWorkMs = Math.max(...frameWorkValues);
+  const maxSvgUpdatesPerFrame = Math.max(...svgUpdateValues);
+  const maxSettledErrorPx = Math.max(...settledErrors);
+  const heapGrowthBytes = heapAfter.usedJSHeapSize - heapBefore.usedJSHeapSize;
+  const heapGrowthMiB = bytesToMiB(heapGrowthBytes);
+
+  expect(maxSettledErrorPx).toBeLessThanOrEqual(2);
+  expect(maxFrameWorkMs).toBeLessThanOrEqual(12);
+  expect(maxSvgUpdatesPerFrame).toBeLessThanOrEqual(1);
+  expect(heapGrowthMiB).toBeLessThanOrEqual(10);
+  expect(renderCountAfter - renderCountBefore).toBeLessThanOrEqual(
+    movementCycles * 3,
+  );
+
+  const liveAttempt = await safeLivePortalAttempt();
+  const blockers = [
+    'Chrome resident memory unavailable in deterministic Playwright harness; JS heap proxy recorded instead.',
+    ...(liveAttempt.status === 'available' ? [] : [liveAttempt.detail]),
+  ];
+  const evidence = {
+    verdict: blockers.length === 0 ? 'PASS' : 'FAIL',
+    checkpoint: 'Checkpoint 1',
+    issue: 19,
+    recordedAt: new Date().toISOString(),
+    environment: {
+      machine: os.hostname(),
+      os: `${os.type()} ${os.release()} ${os.arch()}`,
+      chromeVersion: await context.browser()?.version(),
+      nodeVersion: process.version,
+    },
+    extensionBuild: {
+      id: extensionId,
+      path: extensionPath,
+      packageVersion: JSON.parse(await readFile('package.json', 'utf8')).version,
+      gitSha: git('rev-parse', 'HEAD'),
+    },
+    disabledExtensionBaseline: disabledBaseline,
+    workflow: {
+      filterMode: 'Long-distance intercity rail hidden then restored',
+      selected: ['Bus 42', 'Tram 7', 'U3', 'RB12'],
+      deselected: ['S8'],
+      fifthAttemptRetainedExistingSelection: true,
+    },
+    movement: {
+      cycles: movementCycles,
+      operationsPerCycle: ['pan', 'zoom', 'resize'],
+      renderCountBefore,
+      renderCountAfter,
+      maxSettledErrorPx,
+      maxFrameWorkMs,
+      maxSvgUpdatesPerFrame,
+    },
+    memory: {
+      metric: 'Chromium JS heap proxy, not resident memory',
+      beforeBytes: heapBefore.usedJSHeapSize,
+      afterBytes: heapAfter.usedJSHeapSize,
+      growthBytes: heapGrowthBytes,
+      growthMiB: heapGrowthMiB,
+      residentMemoryAvailable: false,
+    },
+    portalNonInterference: {
+      filterClicks: movementCycles,
+      listingClicks: movementCycles,
+      portalCheckboxWorked: true,
+      privateMapObjectUnchanged: true,
+      mainWorldBridgeAbsent: true,
+    },
+    livePortalAttempt: liveAttempt,
+    blockers,
+  };
+
+  await mkdir(path.dirname(evidencePath), { recursive: true });
+  await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+
+  await popup.getByRole('button', { name: 'Disable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay disabled and ImmobilienScout24 access removed.',
+  );
+});
+
+async function measureDisabledExtensionBaseline(): Promise<Record<string, unknown>> {
+  const baselineProfile = await mkdtemp(
+    path.join(os.tmpdir(), 'transitstay-disabled-baseline-'),
+  );
+  const baseline = await chromium.launchPersistentContext(baselineProfile, {
+    channel: 'chromium',
+    headless: true,
+  });
+  await baseline.route('https://www.immobilienscout24.de/**', async (route) => {
+    await route.fulfill({
+      body: liveFixtureHtml,
+      contentType: 'text/html; charset=utf-8',
+      status: 200,
+    });
+  });
+  const baselinePage = await baseline.newPage();
+  await baselinePage.goto(livePageUrl);
+  await baselinePage.getByRole('button', { name: 'Live pan' }).click();
+  await baselinePage.getByRole('button', { name: 'Live zoom' }).click();
+  await baselinePage.getByRole('button', { name: 'Live resize' }).click();
+  await baselinePage.getByRole('button', { name: /Filter/ }).click();
+  await baselinePage.getByRole('button', { name: /Listing inspect/ }).click();
+  const result = {
+    chromeVersion: await baseline.browser()?.version(),
+    overlayMounted: await baselinePage.locator('#transitstay-root').count(),
+    filterClicks: await baselinePage.locator('#filter span').textContent(),
+    listingClicks: await baselinePage.locator('#listing span').textContent(),
+  };
+  await baseline.close();
+  await rm(baselineProfile, { force: true, recursive: true });
+  return result;
+}
+
+async function enableLiveOverlay(): Promise<Page> {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
+  );
+  return popup;
+}
+
+async function openPopup(): Promise<Page> {
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  return popup;
+}
+
+async function selectTransitLine(name: string): Promise<void> {
+  await page
+    .locator('#transitstay-root')
+    .getByRole('button', { name: new RegExp(name) })
+    .click();
+}
+
+async function performMovement(name: string): Promise<void> {
+  const before = await renderCount();
+  await page.getByRole('button', { name }).click();
+  await expect(page.locator('#transitstay-root')).toHaveAttribute(
+    'data-transitstay-contract-movement',
+    'settled',
+  );
+  await expect(async () => {
+    expect(await renderCount()).toBeGreaterThan(before);
+  }).toPass();
+}
+
+async function renderCount(): Promise<number> {
+  return await numberDataset('transitstayRenderCount');
+}
+
+async function numberDataset(name: string): Promise<number> {
+  const attributeName = `data-${kebab(name)}`;
+  const value = await page.locator('#transitstay-root').evaluate(
+    (root, dataAttributeName) => root.getAttribute(dataAttributeName),
+    attributeName,
+  );
+  return Number(value ?? 0);
+}
+
+async function settledProjectionErrorPx(): Promise<number> {
+  return await page.locator('#transitstay-root').evaluate((root) => {
+    const path = root.shadowRoot?.querySelector(
+      '[data-transitstay-route="fictional-bus-42"]',
+    );
+    const actual = path?.getAttribute('d') ?? '';
+    const numbers = actual
+      .match(/-?\d+(?:\.\d+)?/g)
+      ?.map((value) => Number(value));
+    if (!numbers || numbers.length < 2) {
+      return Number.POSITIVE_INFINITY;
+    }
+
+    const point = { x: 18, y: 74 };
+    const map = document.querySelector(
+      '[data-transitstay-live-fixture="immobilienscout24"]',
+    );
+    if (!(map instanceof HTMLElement)) {
+      return Number.POSITIVE_INFINITY;
+    }
+
+    const rect = map.getBoundingClientRect();
+    const markers = Array.from(
+      map.querySelectorAll('[data-testid="property-marker"]'),
+    ).filter((marker): marker is HTMLElement => marker instanceof HTMLElement);
+    if (markers.length === 0) {
+      return Number.POSITIVE_INFINITY;
+    }
+
+    const averageMarker = markers.reduce(
+      (total, marker) => {
+        const markerRect = marker.getBoundingClientRect();
+        return {
+          x:
+            total.x +
+            ((markerRect.left + markerRect.width / 2 - rect.left) /
+              rect.width) *
+              100,
+          y:
+            total.y +
+            ((markerRect.top + markerRect.height / 2 - rect.top) /
+              rect.height) *
+              100,
+        };
+      },
+      { x: 0, y: 0 },
+    );
+    averageMarker.x /= markers.length;
+    averageMarker.y /= markers.length;
+
+    const zoom = Math.max(1, Number(map.dataset.transitstayLiveZoom) || 1);
+    const panX = Number(map.dataset.transitstayLivePanX) || 50 - averageMarker.x;
+    const panY = Number(map.dataset.transitstayLivePanY) || 50 - averageMarker.y;
+    const span = 100 / zoom;
+    const west = 50 + panX - span / 2;
+    const north = 50 + panY - span / 2;
+    const expectedX = Math.round((rect.left + ((point.x - west) / span) * rect.width) * 100) / 100;
+    const expectedY = Math.round((rect.top + ((point.y - north) / span) * rect.height) * 100) / 100;
+    const [actualX, actualY] = numbers;
+    if (actualX === undefined || actualY === undefined) {
+      return Number.POSITIVE_INFINITY;
+    }
+
+    return Math.hypot(actualX - expectedX, actualY - expectedY);
+  });
+}
+
+async function collectHeapBytes(target: Page): Promise<{ usedJSHeapSize: number }> {
+  await target.evaluate(() => {
+    const maybeGc = (globalThis as typeof globalThis & { gc?: () => void }).gc;
+    maybeGc?.();
+  });
+  const cdp = await context.newCDPSession(target);
+  const heap = await cdp.send('Runtime.getHeapUsage');
+  await cdp.detach();
+  return { usedJSHeapSize: heap.usedSize };
+}
+
+async function grantHostAccess(host: string): Promise<void> {
+  const extensionsPage = await context.newPage();
+  await extensionsPage.goto('chrome://extensions');
+  await extensionsPage.evaluate(
+    async ({ id, livePageUrl: siteUrl }) => {
+      const chromeApi = (
+        globalThis as typeof globalThis & {
+          chrome: {
+            developerPrivate: {
+              HostAccess: { ON_SPECIFIC_SITES: string };
+              updateSiteAccess(
+                site: string,
+                updates: Array<{ id: string; siteAccess: string }>,
+                callback: () => void,
+              ): void;
+            };
+            runtime: { lastError?: { message?: string } };
+          };
+        }
+      ).chrome;
+
+      await new Promise<void>((resolve, reject) => {
+        chromeApi.developerPrivate.updateSiteAccess(
+          siteUrl,
+          [
+            {
+              id,
+              siteAccess: chromeApi.developerPrivate.HostAccess.ON_SPECIFIC_SITES,
+            },
+          ],
+          () => {
+            const error = chromeApi.runtime.lastError;
+            if (error) {
+              reject(new Error(error.message ?? 'Could not grant live access'));
+            } else {
+              resolve();
+            }
+          },
+        );
+      });
+    },
+    { id: extensionId, livePageUrl, requestedHost: host },
+  );
+  await extensionsPage.close();
+}
+
+async function safeLivePortalAttempt(): Promise<Record<string, string>> {
+  if (process.env.TRANSITSTAY_LIVE_IMMOSCOUT24 !== '1') {
+    return {
+      status: 'not-run',
+      detail:
+        'Set TRANSITSTAY_LIVE_IMMOSCOUT24=1 to attempt signed-out public ImmobilienScout24 validation without route stubbing.',
+    };
+  }
+
+  await context.unroute('https://www.immobilienscout24.de/**');
+  const livePage = await context.newPage();
+  try {
+    await livePage.goto(livePageUrl, { timeout: 30_000, waitUntil: 'domcontentloaded' });
+    const title = await livePage.title();
+    const mapCount = await livePage.locator('[data-testid*="map" i], [aria-label*="karte" i]').count();
+    return {
+      status: mapCount > 0 ? 'available' : 'blocked',
+      detail: `Loaded title="${title}", candidateMaps=${mapCount}`,
+    };
+  } catch (error) {
+    return {
+      status: 'blocked',
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    await livePage.close();
+  }
+}
+
+function bytesToMiB(bytes: number): number {
+  return Math.round((bytes / 1024 / 1024) * 100) / 100;
+}
+
+function kebab(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
+
+function git(...args: string[]): string {
+  return execFileSync('git', args, { encoding: 'utf8' }).trim();
+}
