@@ -14,8 +14,6 @@ export const GET_ACTIVE_REGION_PACK = 'transitstay:region-pack:get-active' as co
 export const GET_TRANSIT_CACHE_STATUS = 'transitstay:cache:status' as const;
 export const CLEAR_TRANSIT_CACHE = 'transitstay:cache:clear' as const;
 export const GET_TRANSIT_CACHE_WINDOW = 'transitstay:cache:get-window' as const;
-export const SET_TRANSIT_CACHE_QUOTA_FOR_TEST =
-  'transitstay:cache:set-quota-for-test' as const;
 
 export type TransitStayTarget = 'fixture' | 'immobilienscout24';
 
@@ -26,8 +24,7 @@ export type TransitStayMessage =
   | { type: typeof GET_ACTIVE_REGION_PACK }
   | { type: typeof GET_TRANSIT_CACHE_STATUS }
   | { type: typeof CLEAR_TRANSIT_CACHE }
-  | { type: typeof GET_TRANSIT_CACHE_WINDOW; request: TransitCacheWindowRequest }
-  | { type: typeof SET_TRANSIT_CACHE_QUOTA_FOR_TEST; quotaBytes: number };
+  | { type: typeof GET_TRANSIT_CACHE_WINDOW; request: TransitCacheWindowRequest };
 
 export interface ActivationResult {
   activatedTabs: number;
@@ -113,7 +110,19 @@ export interface ActiveRegionPack {
     validFrom: string;
     validUntil: string;
   };
+  supportedRegion?: SupportedTransitRegion;
   lines: ActiveTransitLine[];
+}
+
+export interface SupportedTransitRegion {
+  label: string;
+  bounds: {
+    east: number;
+    north: number;
+    south: number;
+    west: number;
+  };
+  tileSize: number;
 }
 
 export function isTransitStayMessage(
@@ -134,8 +143,7 @@ export function isTransitStayMessage(
     message.type === GET_ACTIVE_REGION_PACK ||
     message.type === GET_TRANSIT_CACHE_STATUS ||
     message.type === CLEAR_TRANSIT_CACHE ||
-    hasValidTransitCacheWindowRequest(message) ||
-    hasValidTransitCacheQuota(message)
+    hasValidTransitCacheWindowRequest(message)
   );
 }
 
@@ -170,17 +178,6 @@ function hasValidTransitCacheWindowRequest(
       'viewportTileSouth',
       'viewportTileWest',
     ].every((key) => typeof window[key] === 'number')
-  );
-}
-
-function hasValidTransitCacheQuota(message: {
-  type: unknown;
-  quotaBytes?: unknown;
-}): boolean {
-  return (
-    message.type === SET_TRANSIT_CACHE_QUOTA_FOR_TEST &&
-    Number.isSafeInteger(message.quotaBytes) &&
-    Number(message.quotaBytes) > 0
   );
 }
 

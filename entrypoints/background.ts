@@ -9,7 +9,6 @@ import {
   GET_TRANSIT_CACHE_WINDOW,
   GET_TRANSIT_OVERLAY_STATUS,
   IMMOBILIENSCOUT24_ORIGIN,
-  SET_TRANSIT_CACHE_QUOTA_FOR_TEST,
   isTransitStayMessage,
   type ActiveRegionPack,
   type ActivationResult,
@@ -28,7 +27,6 @@ import {
   clearTransitCache,
   readOrCreateTransitCacheWindow,
   readTransitCacheStatus,
-  setTransitCacheQuotaForTest,
 } from '../src/transit-cache';
 
 const contentScriptPath = '/transit-overlay.js';
@@ -72,13 +70,6 @@ export default defineBackground(() => {
 
       if (message.type === CLEAR_TRANSIT_CACHE && isExtensionPageSender(sender)) {
         return clearTransitCache();
-      }
-
-      if (
-        message.type === SET_TRANSIT_CACHE_QUOTA_FOR_TEST &&
-        isExtensionPageSender(sender)
-      ) {
-        return setTransitCacheQuotaForTest(message.quotaBytes);
       }
 
       if (message.type === GET_TRANSIT_CACHE_WINDOW) {

@@ -16,6 +16,7 @@ import {
   clipLinesToRetrievalWindow,
   lineHasPointInRetrievalWindow,
   pointIsInRetrievalWindow,
+  retrievalWindowClippingWorkerSource,
 } from '../src/retrieval-window';
 
 const rootId = 'transitstay-root';
@@ -127,9 +128,6 @@ const transitModes: Array<{ id: TransitMode; label: string }> = [
 ];
 
 const alphaSelectionLimit = 4;
-const retrievalTileSize = 25;
-const retrievalWorldMax = 100;
-const retrievalWorldMin = 0;
 const retrievalBoundaryEpsilon = 1e-9;
 const expiryWarningMs = 30 * 24 * 60 * 60 * 1000;
 const stalePackAgeWarningDays = 7;
@@ -722,20 +720,20 @@ class TransitOverlayRenderer {
       return;
     }
 
-    if (!boundsOverlapSupportedRegion(state.bounds)) {
+    if (!boundsOverlapSupportedRegion(state.bounds, this.activePack)) {
       this.clearPreparedState('unsupported-area');
       renderStatus(
         this.root,
         this.status,
         'error',
-        'Unsupported area. Munich Alpha coverage is unavailable here.',
+        `Unsupported area. ${this.activePack.supportedRegion?.label ?? 'Declared pack'} coverage is unavailable here.`,
       );
       return;
     }
 
     renderPackStatus(this.root, this.status, this.activePack);
     const requestId = ++this.latestRequestId;
-    const retrievalWindow = calculateRetrievalWindow(state);
+    const retrievalWindow = calculateRetrievalWindow(state, this.activePack);
     const selectedLines = this.selection.selectedLines();
     this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
       retrievalWindow,
@@ -863,12 +861,16 @@ class TransitOverlayRenderer {
   }
 }
 
-function boundsOverlapSupportedRegion(bounds: PropertyMapState['bounds']): boolean {
+function boundsOverlapSupportedRegion(
+  bounds: PropertyMapState['bounds'],
+  pack: ActiveRegionPack,
+): boolean {
+  const region = supportedRegionForPack(pack);
   return (
-    bounds.east >= retrievalWorldMin &&
-    bounds.west <= retrievalWorldMax &&
-    bounds.south >= retrievalWorldMin &&
-    bounds.north <= retrievalWorldMax
+    bounds.east >= region.bounds.west &&
+    bounds.west <= region.bounds.east &&
+    bounds.south >= region.bounds.north &&
+    bounds.north <= region.bounds.south
   );
 }
 
@@ -980,16 +982,27 @@ function renderPackProvenance(
   ].join('\n');
 }
 
-function calculateRetrievalWindow(state: PropertyMapState): RetrievalWindow {
+function calculateRetrievalWindow(
+  state: PropertyMapState,
+  pack: ActiveRegionPack,
+): RetrievalWindow {
+  const region = supportedRegionForPack(pack);
+  const retrievalWorldMin = region.bounds.west;
+  const retrievalWorldMax = region.bounds.east;
+  const retrievalTileSize = region.tileSize;
   const tileMax = Math.floor(
     (retrievalWorldMax - retrievalWorldMin - retrievalBoundaryEpsilon) /
       retrievalTileSize,
   );
-  const viewportTileWest = clampTile(state.bounds.west);
-  const viewportTileEast = clampTile(state.bounds.east - retrievalBoundaryEpsilon);
-  const viewportTileNorth = clampTile(state.bounds.north);
+  const viewportTileWest = clampTile(state.bounds.west, region);
+  const viewportTileEast = clampTile(
+    state.bounds.east - retrievalBoundaryEpsilon,
+    region,
+  );
+  const viewportTileNorth = clampTile(state.bounds.north, region);
   const viewportTileSouth = clampTile(
     state.bounds.south - retrievalBoundaryEpsilon,
+    region,
   );
   const tileWest = Math.max(0, viewportTileWest - 1);
   const tileEast = Math.min(tileMax, viewportTileEast + 1);
@@ -997,10 +1010,10 @@ function calculateRetrievalWindow(state: PropertyMapState): RetrievalWindow {
   const tileSouth = Math.min(tileMax, viewportTileSouth + 1);
 
   return {
-    east: tileBoundary(tileEast + 1),
-    north: tileBoundary(tileNorth),
-    south: tileBoundary(tileSouth + 1),
-    west: tileBoundary(tileWest),
+    east: tileBoundary(tileEast + 1, region),
+    north: tileBoundary(tileNorth, region),
+    south: tileBoundary(tileSouth + 1, region),
+    west: tileBoundary(tileWest, region),
     tileEast,
     tileNorth,
     tileSouth,
@@ -1012,7 +1025,13 @@ function calculateRetrievalWindow(state: PropertyMapState): RetrievalWindow {
   };
 }
 
-function clampTile(value: number): number {
+function clampTile(
+  value: number,
+  region: NonNullable<ActiveRegionPack['supportedRegion']>,
+): number {
+  const retrievalWorldMin = region.bounds.west;
+  const retrievalWorldMax = region.bounds.east;
+  const retrievalTileSize = region.tileSize;
   const rawTile = Math.floor((value - retrievalWorldMin) / retrievalTileSize);
   const tileMax = Math.floor(
     (retrievalWorldMax - retrievalWorldMin - retrievalBoundaryEpsilon) /
@@ -1021,8 +1040,23 @@ function clampTile(value: number): number {
   return Math.min(tileMax, Math.max(0, rawTile));
 }
 
-function tileBoundary(tile: number): number {
-  return retrievalWorldMin + tile * retrievalTileSize;
+function tileBoundary(
+  tile: number,
+  region: NonNullable<ActiveRegionPack['supportedRegion']>,
+): number {
+  return region.bounds.west + tile * region.tileSize;
+}
+
+function supportedRegionForPack(
+  pack: ActiveRegionPack,
+): NonNullable<ActiveRegionPack['supportedRegion']> {
+  return (
+    pack.supportedRegion ?? {
+      bounds: { east: 100, north: 0, south: 100, west: 0 },
+      label: 'Fictional Northstar',
+      tileSize: 25,
+    }
+  );
 }
 
 async function prepareTransitOverlay(
@@ -1127,63 +1161,11 @@ async function decodeSelectedTransitLinesInWorker(
   decodeDelayMs: number,
 ): Promise<ActiveTransitLine[] & { usedWorker: boolean }> {
   const workerScript = `
+    ${retrievalWindowClippingWorkerSource()}
     self.onmessage = (event) => {
       const { selectedLines, retrievalWindow, decodeDelayMs } = event.data;
-      const pointInWindow = (point) =>
-        point.x >= retrievalWindow.west &&
-        point.x <= retrievalWindow.east &&
-        point.y >= retrievalWindow.north &&
-        point.y <= retrievalWindow.south;
-      const pushPoint = (points, point) => {
-        const previous = points.at(-1);
-        if (!previous || previous.x !== point.x || previous.y !== point.y) points.push(point);
-      };
-      const clipSegment = (start, end) => {
-        const dx = end.x - start.x;
-        const dy = end.y - start.y;
-        let enter = 0;
-        let leave = 1;
-        for (const [p, q] of [
-          [-dx, start.x - retrievalWindow.west],
-          [dx, retrievalWindow.east - start.x],
-          [-dy, start.y - retrievalWindow.north],
-          [dy, retrievalWindow.south - start.y],
-        ]) {
-          if (p === 0) {
-            if (q < 0) return;
-            continue;
-          }
-          const t = q / p;
-          if (p < 0) enter = Math.max(enter, t);
-          else leave = Math.min(leave, t);
-          if (enter > leave) return;
-        }
-        return [
-          { x: start.x + enter * dx, y: start.y + enter * dy },
-          { x: start.x + leave * dx, y: start.y + leave * dy },
-        ];
-      };
-      const clipRoute = (route) => {
-        const clipped = [];
-        for (let index = 1; index < route.length; index += 1) {
-          const segment = clipSegment(route[index - 1], route[index]);
-          if (!segment) continue;
-          pushPoint(clipped, segment[0]);
-          pushPoint(clipped, segment[1]);
-        }
-        return clipped;
-      };
-      const clipLine = (line) => {
-        const route = clipRoute(line.route);
-        const stops = line.stops.filter(pointInWindow);
-        if (route.length < 2 && stops.length === 0) return;
-        return { ...line, route, stops };
-      };
       setTimeout(() => {
-        self.postMessage(selectedLines.flatMap((line) => {
-          const clipped = clipLine(line);
-          return clipped ? [clipped] : [];
-        }));
+        self.postMessage(clipLinesToRetrievalWindow(selectedLines, retrievalWindow));
       }, decodeDelayMs);
     };
   `;
