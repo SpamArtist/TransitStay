@@ -406,15 +406,8 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
 
   const lines = record.lines.flatMap((line) => {
     const lineRecord = readRecord(line);
-    const mode = lineRecord?.mode;
     if (
       !lineRecord ||
-      !isNonEmptyString(lineRecord.id) ||
-      !transitModes.includes(mode as TransitMode) ||
-      !isNonEmptyString(lineRecord.label) ||
-      !isNonEmptyString(lineRecord.corridor) ||
-      !isNonEmptyString(lineRecord.color) ||
-      !/^#[0-9a-fA-F]{6}$/.test(lineRecord.color) ||
       !Array.isArray(lineRecord.route) ||
       !Array.isArray(lineRecord.stops)
     ) {
@@ -427,13 +420,16 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
       return [];
     }
 
+    let catalogueLine: TransitCatalogueLine;
+    try {
+      catalogueLine = normalizeCatalogueLine(lineRecord);
+    } catch {
+      return [];
+    }
+
     return [
       {
-        color: lineRecord.color,
-        corridor: lineRecord.corridor,
-        id: lineRecord.id,
-        label: lineRecord.label,
-        mode: mode as TransitMode,
+        ...catalogueLine,
         route,
         stops,
       } satisfies ActiveTransitLine,
