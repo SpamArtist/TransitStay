@@ -4,10 +4,14 @@ import type {
 } from './extension-messages';
 
 type Point = ActiveTransitLine['route'][number];
+type RetrievalRectangle = Pick<
+  TransitRetrievalWindow,
+  'east' | 'north' | 'south' | 'west'
+>;
 
 export function lineHasPointInRetrievalWindow(
   line: ActiveTransitLine,
-  retrievalWindow: TransitRetrievalWindow,
+  retrievalWindow: RetrievalRectangle,
 ): boolean {
   return (
     line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) ||
@@ -15,9 +19,33 @@ export function lineHasPointInRetrievalWindow(
   );
 }
 
+export function lineHasFeatureInRetrievalWindow(
+  line: ActiveTransitLine,
+  retrievalWindow: RetrievalRectangle,
+): boolean {
+  return (
+    lineHasRouteSegmentInRetrievalWindow(line, retrievalWindow) ||
+    line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
+  );
+}
+
+export function lineHasRouteSegmentInRetrievalWindow(
+  line: ActiveTransitLine,
+  retrievalWindow: RetrievalRectangle,
+): boolean {
+  for (let index = 1; index < line.route.length; index += 1) {
+    const start = line.route[index - 1];
+    const end = line.route[index];
+    if (start && end && segmentIntersectsRetrievalWindow(start, end, retrievalWindow)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function pointIsInRetrievalWindow(
   point: Point,
-  retrievalWindow: TransitRetrievalWindow,
+  retrievalWindow: RetrievalRectangle,
 ): boolean {
   return (
     point.x >= retrievalWindow.west &&
@@ -53,7 +81,7 @@ export function clipLinesToRetrievalWindow(
 
 export function clipRouteSegmentsToRetrievalWindow(
   segments: Array<[Point, Point]>,
-  retrievalWindow: TransitRetrievalWindow,
+  retrievalWindow: RetrievalRectangle,
 ): Point[] {
   const clipped: Point[] = [];
   for (const [start, end] of segments) {
@@ -67,23 +95,17 @@ export function clipRouteSegmentsToRetrievalWindow(
   return clipped;
 }
 
-export function retrievalWindowClippingWorkerSource(): string {
-  return [
-    pointIsInRetrievalWindow,
-    clipLineToRetrievalWindow,
-    clipLinesToRetrievalWindow,
-    clipRouteSegmentsToRetrievalWindow,
-    clipPolylineToRetrievalWindow,
-    clipSegmentToRetrievalWindow,
-    pushPoint,
-  ]
-    .map((fn) => fn.toString())
-    .join('\n');
+export function segmentIntersectsRetrievalWindow(
+  start: Point,
+  end: Point,
+  retrievalWindow: RetrievalRectangle,
+): boolean {
+  return clipSegmentToRetrievalWindow(start, end, retrievalWindow) !== undefined;
 }
 
 function clipPolylineToRetrievalWindow(
   route: ReadonlyArray<Point>,
-  retrievalWindow: TransitRetrievalWindow,
+  retrievalWindow: RetrievalRectangle,
 ): Point[] {
   const clipped: Point[] = [];
   for (let index = 1; index < route.length; index += 1) {
@@ -105,7 +127,7 @@ function clipPolylineToRetrievalWindow(
 function clipSegmentToRetrievalWindow(
   start: Point,
   end: Point,
-  retrievalWindow: TransitRetrievalWindow,
+  retrievalWindow: RetrievalRectangle,
 ): [Point, Point] | undefined {
   const dx = end.x - start.x;
   const dy = end.y - start.y;

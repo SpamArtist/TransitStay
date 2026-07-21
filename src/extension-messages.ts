@@ -14,6 +14,7 @@ export const GET_ACTIVE_REGION_PACK = 'transitstay:region-pack:get-active' as co
 export const GET_TRANSIT_CACHE_STATUS = 'transitstay:cache:status' as const;
 export const CLEAR_TRANSIT_CACHE = 'transitstay:cache:clear' as const;
 export const GET_TRANSIT_CACHE_WINDOW = 'transitstay:cache:get-window' as const;
+export const STORE_TRANSIT_CACHE_WINDOW = 'transitstay:cache:store-window' as const;
 
 export type TransitStayTarget = 'fixture' | 'immobilienscout24';
 
@@ -24,7 +25,8 @@ export type TransitStayMessage =
   | { type: typeof GET_ACTIVE_REGION_PACK }
   | { type: typeof GET_TRANSIT_CACHE_STATUS }
   | { type: typeof CLEAR_TRANSIT_CACHE }
-  | { type: typeof GET_TRANSIT_CACHE_WINDOW; request: TransitCacheWindowRequest };
+  | { type: typeof GET_TRANSIT_CACHE_WINDOW; request: TransitCacheWindowRequest }
+  | { type: typeof STORE_TRANSIT_CACHE_WINDOW; request: TransitCacheWindowStoreRequest };
 
 export interface ActivationResult {
   activatedTabs: number;
@@ -49,7 +51,17 @@ export interface TransitCacheWindowRequest {
 
 export interface TransitCacheWindowResponse {
   hit: boolean;
+  lines?: ActiveTransitLine[];
+  processedLineIds?: string[];
+  processedPointCount?: number;
+  processedTileKeys?: string[];
+}
+
+export interface TransitCacheWindowStoreRequest extends TransitCacheWindowRequest {
   lines: ActiveTransitLine[];
+  processedLineIds: string[];
+  processedPointCount: number;
+  processedTileKeys: string[];
 }
 
 export interface TransitRetrievalWindow {
@@ -155,7 +167,30 @@ export function isTransitStayMessage(
     message.type === GET_ACTIVE_REGION_PACK ||
     message.type === GET_TRANSIT_CACHE_STATUS ||
     message.type === CLEAR_TRANSIT_CACHE ||
-    hasValidTransitCacheWindowRequest(message)
+    hasValidTransitCacheWindowRequest(message) ||
+    hasValidTransitCacheWindowStoreRequest(message)
+  );
+}
+
+function hasValidTransitCacheWindowStoreRequest(
+  message: { type: unknown; request?: unknown },
+): boolean {
+  if (message.type !== STORE_TRANSIT_CACHE_WINDOW) {
+    return false;
+  }
+
+  const request = readRecord(message.request);
+  return (
+    hasValidTransitCacheWindowRequest({
+      request,
+      type: GET_TRANSIT_CACHE_WINDOW,
+    }) &&
+    Array.isArray(request?.lines) &&
+    Array.isArray(request.processedLineIds) &&
+    request.processedLineIds.every((lineId) => typeof lineId === 'string') &&
+    typeof request.processedPointCount === 'number' &&
+    Array.isArray(request.processedTileKeys) &&
+    request.processedTileKeys.every((key) => typeof key === 'string')
   );
 }
 

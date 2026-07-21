@@ -4,8 +4,8 @@ import type {
   TransitCacheStatus,
   TransitCacheWindowRequest,
   TransitCacheWindowResponse,
+  TransitCacheWindowStoreRequest,
 } from './extension-messages';
-import { selectTransitLinesFromTileBuckets } from './transit-tile-index';
 
 export const transitCacheDbName = 'transitstay-persistent-transit-cache';
 export const transitCacheEntryStoreName = 'transit-artifacts';
@@ -21,6 +21,9 @@ interface TransitCacheEntry {
   packId: string;
   packKeyId: string;
   packVersion: string;
+  processedLineIds: string[];
+  processedPointCount: number;
+  processedTileKeys: string[];
   referenced: boolean;
   tileEast: number;
   tileNorth: number;
@@ -68,18 +71,35 @@ export async function readOrCreateTransitCacheWindow(
     const cached = await readEntry(db, key);
     if (cached) {
       await markReferenced(db, key);
-      return { hit: true, lines: cached.lines };
+      return {
+        hit: true,
+        lines: cached.lines,
+        processedLineIds: cached.processedLineIds,
+        processedPointCount: cached.processedPointCount,
+        processedTileKeys: cached.processedTileKeys,
+      };
     }
 
-    const selection = selectTransitLinesFromTileBuckets(
-      activePack.lines,
-      activePack.tileBuckets,
-      request.retrievalWindow,
-      request.lineIds,
-    );
-    const lines = selection.lines;
-    await writeEntry(db, buildEntry(request, lines));
-    return { hit: false, lines };
+    return { hit: false };
+  } finally {
+    db.close();
+  }
+}
+
+export async function storeTransitCacheWindow(
+  activePack: ActiveRegionPack,
+  request: TransitCacheWindowStoreRequest,
+): Promise<TransitCacheWindowResponse> {
+  const db = await openTransitCacheDb();
+  try {
+    await writeEntry(db, buildEntry(activePack, request));
+    return {
+      hit: true,
+      lines: request.lines,
+      processedLineIds: request.processedLineIds,
+      processedPointCount: request.processedPointCount,
+      processedTileKeys: request.processedTileKeys,
+    };
   } finally {
     db.close();
   }
@@ -98,24 +118,36 @@ export function cacheKey(request: TransitCacheWindowRequest): string {
 }
 
 function buildEntry(
-  request: TransitCacheWindowRequest,
-  lines: ActiveTransitLine[],
+  activePack: ActiveRegionPack,
+  request: TransitCacheWindowStoreRequest,
 ): TransitCacheEntry {
   const window = request.retrievalWindow;
   const entry = {
     bytes: 0,
     key: cacheKey(request),
-    lines,
+    lines: request.lines.filter((line) =>
+      selectedLineIds(request.lineIds).includes(line.id),
+    ),
     lineIds: selectedLineIds(request.lineIds),
     packId: request.packId,
     packKeyId: request.packKeyId,
     packVersion: request.packVersion,
+    processedLineIds: selectedLineIds(request.processedLineIds),
+    processedPointCount: request.processedPointCount,
+    processedTileKeys: selectedLineIds(request.processedTileKeys),
     referenced: true,
     tileEast: window.tileEast,
     tileNorth: window.tileNorth,
     tileSouth: window.tileSouth,
     tileWest: window.tileWest,
   };
+  if (
+    activePack.id !== request.packId ||
+    activePack.version !== request.packVersion ||
+    activePack.keyId !== request.packKeyId
+  ) {
+    throw new Error('transit-cache-pack-mismatch');
+  }
   return { ...entry, bytes: measuredBytes(entry) };
 }
 
@@ -278,6 +310,11 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     typeof record.referenced !== 'boolean' ||
     !Array.isArray(record.lineIds) ||
     !record.lineIds.every((lineId) => typeof lineId === 'string') ||
+    !Array.isArray(record.processedLineIds) ||
+    !record.processedLineIds.every((lineId) => typeof lineId === 'string') ||
+    !Number.isSafeInteger(record.processedPointCount) ||
+    !Array.isArray(record.processedTileKeys) ||
+    !record.processedTileKeys.every((key) => typeof key === 'string') ||
     !Array.isArray(record.lines)
   ) {
     return;

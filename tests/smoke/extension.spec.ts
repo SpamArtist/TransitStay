@@ -720,6 +720,13 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
     .getAttribute('d');
   expect(crossingPath).toMatch(/^M \d/);
   expect(crossingPath).not.toContain('-');
+  await selectTransitLine('Window Through');
+  await emitFixtureMapState({
+    bounds: { north: 10, east: 30, south: 20, west: 10 },
+    movement: 'settled',
+  });
+  await expect(overlay.locator('[data-transitstay-route="window-through"]')).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
 
   const retainedPath = await overlay
     .locator('[data-transitstay-route="window-local"]')
@@ -742,7 +749,7 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
   await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
-  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '3');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
   await expect(overlay).toHaveAttribute('data-transitstay-max-svg-updates-per-frame', '1');
 
   await fixturePage.evaluate(() => {
@@ -772,6 +779,31 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
   await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+
+  await popup.close();
+});
+
+test('keeps a selected line visible when only its stop intersects the viewport', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await seedActiveRegionPack(popup, visibleStopOnlyPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 10, east: 30, south: 30, west: 10 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Stop Visible');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay.locator('[data-transitstay-stop="visible-stop"]')).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'stop-visible');
 
   await popup.close();
 });
@@ -932,6 +964,8 @@ test('reuses persistent transit cache across page restarts and clears it locally
   });
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
   await expectVisibleCacheSizeGreaterThan(popup, 0);
@@ -950,6 +984,11 @@ test('reuses persistent transit cache across page restarts and clears it locally
   });
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'background-cache');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-decode-thread',
+    'background-cache',
+  );
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
   await popup.getByRole('button', { name: 'Clear cache' }).click();
@@ -1232,6 +1271,28 @@ function retrievalWindowPack(): ActiveRegionPack {
         { x: -10, y: 22 },
         { x: 10, y: 22 },
       ]),
+      activeLineWithPoints('window-through', 'Window Through', '#2a9d8f', [
+        { x: -10, y: 15 },
+        { x: 40, y: 15 },
+      ]),
+    ],
+    version: '2026.07.21',
+  };
+}
+
+function visibleStopOnlyPack(): ActiveRegionPack {
+  return {
+    ...activePackMetadata(),
+    id: 'visible-stop-only-pack',
+    keyId: 'test-key',
+    lines: [
+      {
+        ...activeLineWithPoints('stop-visible', 'Stop Visible', '#d33f49', [
+          { x: 80, y: 80 },
+          { x: 90, y: 90 },
+        ]),
+        stops: [{ id: 'visible-stop', x: 15, y: 15 }],
+      },
     ],
     version: '2026.07.21',
   };
