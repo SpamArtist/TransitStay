@@ -15,10 +15,7 @@ import {
 import {
   pointIsInRetrievalWindow,
 } from '../src/retrieval-window';
-import {
-  buildTransitTileIndex,
-  selectTransitLinesFromTileBuckets,
-} from '../src/transit-tile-index';
+import type { TransitTileSelection } from '../src/transit-tile-index';
 
 const rootId = 'transitstay-root';
 const fixtureSelector =
@@ -92,11 +89,16 @@ interface PreparedTransitOverlay {
   decodeLineIds: string[];
   featureLineIds: string[];
   html: string;
+  prepThread: 'worker';
   processedLineIds: string[];
   processedPointCount: number;
   processedTileKeys: string[];
   retrievalWindow: RetrievalWindow;
   usedWorker: boolean;
+}
+
+interface TransitPreparationResult extends TransitTileSelection {
+  prepThread: 'worker';
 }
 
 interface PropertyMapStateSource {
@@ -692,7 +694,7 @@ class TransitOverlayRenderer {
   private latestState: PropertyMapState | undefined;
   private pendingOverlay: PreparedTransitOverlay | undefined;
   private isTornDown = false;
-  private readonly tileBuckets: NonNullable<ActiveRegionPack['tileBuckets']>;
+  private readonly preparationWorker: TransitPreparationWorkerClient | undefined;
 
   constructor(
     private readonly root: HTMLElement,
@@ -701,9 +703,16 @@ class TransitOverlayRenderer {
     private readonly status: HTMLElement,
     private readonly activePack: ActiveRegionPack,
   ) {
-    this.tileBuckets =
-      activePack.tileBuckets ??
-      buildTransitTileIndex(activePack.lines, supportedRegionForPack(activePack));
+    if (activePack.tileBuckets) {
+      try {
+        this.preparationWorker = new TransitPreparationWorkerClient(activePack);
+        this.root.dataset.transitstayPrepWorkerState = 'ready';
+      } catch {
+        this.root.dataset.transitstayPrepWorkerState = 'unavailable';
+      }
+    } else {
+      this.root.dataset.transitstayPrepWorkerState = 'missing-index';
+    }
   }
 
   renderSettled(state: PropertyMapState): void {
@@ -746,6 +755,16 @@ class TransitOverlayRenderer {
     const requestId = ++this.latestRequestId;
     const retrievalWindow = calculateRetrievalWindow(state, this.activePack);
     const selectedLineIds = this.selection.selectedIds();
+    if (!this.preparationWorker) {
+      this.failClosed('worker-unavailable');
+      renderStatus(
+        this.root,
+        this.status,
+        'error',
+        'Transit preparation worker unavailable. Overlay disabled for this viewport.',
+      );
+      return;
+    }
     this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
       retrievalWindow,
     );
@@ -756,7 +775,7 @@ class TransitOverlayRenderer {
 
     void prepareTransitOverlay(
       this.activePack,
-      this.tileBuckets,
+      this.preparationWorker,
       selectedLineIds,
       state,
       retrievalWindow,
@@ -771,6 +790,18 @@ class TransitOverlayRenderer {
 
         this.pendingOverlay = preparedOverlay;
         this.scheduleAtomicReplacement();
+      },
+      () => {
+        if (this.isTornDown || requestId !== this.latestRequestId) {
+          return;
+        }
+        this.failClosed('worker-prep-failed');
+        renderStatus(
+          this.root,
+          this.status,
+          'error',
+          'Transit preparation failed. Overlay disabled for this viewport.',
+        );
       },
     );
   }
@@ -829,6 +860,7 @@ class TransitOverlayRenderer {
     this.root.dataset.transitstayDecodeThread = preparedOverlay.usedWorker
       ? 'worker'
       : 'fallback';
+    this.root.dataset.transitstayPrepThread = preparedOverlay.prepThread;
     this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
       preparedOverlay.retrievalWindow,
     );
@@ -856,9 +888,9 @@ class TransitOverlayRenderer {
     }
   }
 
-  failClosed(): void {
+  failClosed(state = 'failed-closed'): void {
     this.latestRequestId += 1;
-    this.clearPreparedState('failed-closed');
+    this.clearPreparedState(state);
   }
 
   teardown(): void {
@@ -869,6 +901,7 @@ class TransitOverlayRenderer {
       cancelAnimationFrame(this.renderFrame);
       this.renderFrame = 0;
     }
+    this.preparationWorker?.terminate();
     this.mapLayer.innerHTML = '';
     this.root.replaceChildren();
   }
@@ -1094,14 +1127,14 @@ function supportedRegionForPack(
 
 async function prepareTransitOverlay(
   activePack: ActiveRegionPack,
-  tileBuckets: NonNullable<ActiveRegionPack['tileBuckets']>,
+  preparationWorker: TransitPreparationWorkerClient,
   selectedLineIds: string[],
   state: PropertyMapState,
   retrievalWindow: RetrievalWindow,
 ): Promise<PreparedTransitOverlay> {
   const decodeResult = await decodeSelectedTransitLines(
     activePack,
-    tileBuckets,
+    preparationWorker,
     selectedLineIds,
     retrievalWindow,
   );
@@ -1113,6 +1146,7 @@ async function prepareTransitOverlay(
     decodeLineIds: decodeResult.lines.map((line) => line.id),
     featureLineIds: renderedLines.map(({ lineId }) => lineId),
     html: renderedLines.map(({ html }) => html).join(''),
+    prepThread: decodeResult.prepThread,
     processedLineIds: decodeResult.processedLineIds,
     processedPointCount: decodeResult.processedPointCount,
     processedTileKeys: decodeResult.processedTileKeys,
@@ -1123,51 +1157,31 @@ async function prepareTransitOverlay(
 
 async function decodeSelectedTransitLines(
   activePack: ActiveRegionPack,
-  tileBuckets: NonNullable<ActiveRegionPack['tileBuckets']>,
+  preparationWorker: TransitPreparationWorkerClient,
   selectedLineIds: string[],
   retrievalWindow: RetrievalWindow,
-): Promise<{
-  lines: ActiveTransitLine[];
-  processedLineIds: string[];
-  processedPointCount: number;
-  processedTileKeys: string[];
-  usedWorker: boolean;
-}> {
+): Promise<TransitPreparationResult & { usedWorker: boolean }> {
   const cachedLines = await readCachedTransitWindow(selectedLineIds, retrievalWindow);
   if (cachedLines) {
     return {
-      lines: cachedLines.lines,
-      processedLineIds: cachedLines.lines.map((line) => line.id).sort(),
-      processedPointCount: cachedLines.lines.reduce(
-        (count, line) => count + line.route.length + line.stops.length,
-        0,
-      ),
-      processedTileKeys: tileKeysForPreparedWindow(retrievalWindow),
+      ...(await preparationWorker.prepareCachedWindow(
+        cachedLines.lines,
+        selectedLineIds,
+        retrievalWindow,
+      )),
       usedWorker: true,
     };
   }
 
-  const decodeDelayMs = readDecodeDelay();
-  const selection = selectTransitLinesFromTileBuckets(
-    activePack.lines,
-    tileBuckets,
-    retrievalWindow,
-    selectedLineIds,
-  );
-  try {
-    const lines = await decodeSelectedTransitLinesInWorker(
-      selection.lines,
-      decodeDelayMs,
-    );
-    return { ...selection, lines, usedWorker: true };
-  } catch {
-    const decodedLines = await new Promise<ActiveTransitLine[]>((resolve) => {
-      window.setTimeout(() => {
-        resolve(selection.lines);
-      }, decodeDelayMs);
-    });
-    return { ...selection, lines: decodedLines, usedWorker: false };
-  }
+  return {
+    ...(await preparationWorker.prepareWindow(
+      activePack.id,
+      selectedLineIds,
+      retrievalWindow,
+      readDecodeDelay(),
+    )),
+    usedWorker: true,
+  };
 }
 
 async function readCachedTransitWindow(
@@ -1210,44 +1224,348 @@ async function readCachedTransitWindow(
   }
 }
 
-async function decodeSelectedTransitLinesInWorker(
-  selectedWindowLines: ActiveTransitLine[],
-  decodeDelayMs: number,
-): Promise<ActiveTransitLine[]> {
-  const workerScript = `
-    self.onmessage = (event) => {
-      const { selectedWindowLines, decodeDelayMs } = event.data;
-      setTimeout(() => {
-        self.postMessage(selectedWindowLines);
-      }, decodeDelayMs);
+class TransitPreparationWorkerClient {
+  private nextRequestId = 0;
+  private readonly pending = new Map<
+    number,
+    {
+      reject: (error: Error) => void;
+      resolve: (result: TransitPreparationResult) => void;
+    }
+  >();
+  private readonly worker: Worker;
+  private readonly workerUrl: string;
+
+  constructor(activePack: ActiveRegionPack) {
+    if (!activePack.tileBuckets) {
+      throw new Error('Transit tile index unavailable');
+    }
+    this.workerUrl = URL.createObjectURL(
+      new Blob([transitPreparationWorkerSource()], { type: 'text/javascript' }),
+    );
+    this.worker = new Worker(this.workerUrl);
+    this.worker.onmessage = (
+      event: MessageEvent<
+        | { ok: true; requestId: number; result: TransitPreparationResult }
+        | { ok: false; requestId: number; error: string }
+      >,
+    ) => {
+      const pending = this.pending.get(event.data.requestId);
+      if (!pending) {
+        return;
+      }
+      this.pending.delete(event.data.requestId);
+      if (event.data.ok) {
+        pending.resolve(event.data.result);
+      } else {
+        pending.reject(new Error(event.data.error));
+      }
     };
-  `;
-  const workerUrl = URL.createObjectURL(
-    new Blob([workerScript], { type: 'text/javascript' }),
-  );
-  const worker = new Worker(workerUrl);
-  try {
-    return await new Promise((resolve, reject) => {
-      worker.onmessage = (event: MessageEvent<ActiveTransitLine[]>) => {
-        resolve(event.data);
-      };
-      worker.onerror = () => reject(new Error('Transit feature worker failed'));
-      worker.postMessage({ decodeDelayMs, selectedWindowLines });
+    this.worker.onerror = () => {
+      this.rejectAll(new Error('Transit preparation worker failed'));
+    };
+    this.worker.postMessage({
+      lines: activePack.lines,
+      packId: activePack.id,
+      tileBuckets: activePack.tileBuckets,
+      type: 'init',
     });
-  } finally {
-    worker.terminate();
-    URL.revokeObjectURL(workerUrl);
+  }
+
+  prepareWindow(
+    packId: string,
+    selectedLineIds: string[],
+    retrievalWindow: RetrievalWindow,
+    decodeDelayMs: number,
+  ): Promise<TransitPreparationResult> {
+    return this.request({
+      decodeDelayMs,
+      lineIds: selectedLineIds,
+      packId,
+      retrievalWindow,
+      type: 'prepare',
+    });
+  }
+
+  prepareCachedWindow(
+    cachedLines: ActiveTransitLine[],
+    selectedLineIds: string[],
+    retrievalWindow: RetrievalWindow,
+  ): Promise<TransitPreparationResult> {
+    return this.request({
+      cachedLines,
+      lineIds: selectedLineIds,
+      retrievalWindow,
+      type: 'prepare-cached',
+    });
+  }
+
+  terminate(): void {
+    this.rejectAll(new Error('Transit preparation worker terminated'));
+    this.worker.terminate();
+    URL.revokeObjectURL(this.workerUrl);
+  }
+
+  private request(message: Record<string, unknown>): Promise<TransitPreparationResult> {
+    const requestId = ++this.nextRequestId;
+    return new Promise((resolve, reject) => {
+      this.pending.set(requestId, { reject, resolve });
+      this.worker.postMessage({ ...message, requestId });
+    });
+  }
+
+  private rejectAll(error: Error): void {
+    for (const pending of this.pending.values()) {
+      pending.reject(error);
+    }
+    this.pending.clear();
   }
 }
 
-function tileKeysForPreparedWindow(retrievalWindow: RetrievalWindow): string[] {
-  const keys: string[] = [];
-  for (let tileY = retrievalWindow.tileNorth; tileY <= retrievalWindow.tileSouth; tileY += 1) {
-    for (let tileX = retrievalWindow.tileWest; tileX <= retrievalWindow.tileEast; tileX += 1) {
-      keys.push(`${tileX}:${tileY}`);
+function transitPreparationWorkerSource(): string {
+  return `
+    let activePackId = '';
+    let activeLines = [];
+    let activeTileBuckets = [];
+
+    self.onmessage = (event) => {
+      const message = event.data;
+      if (message.type === 'init') {
+        activePackId = message.packId;
+        activeLines = Array.isArray(message.lines) ? message.lines : [];
+        activeTileBuckets = Array.isArray(message.tileBuckets) ? message.tileBuckets : [];
+        return;
+      }
+
+      const finish = () => {
+        try {
+          const result = prepareMessage(message);
+          self.postMessage({ ok: true, requestId: message.requestId, result });
+        } catch (error) {
+          self.postMessage({
+            ok: false,
+            requestId: message.requestId,
+            error: error instanceof Error ? error.message : 'transit-prep-failed',
+          });
+        }
+      };
+
+      const delay = Number(message.decodeDelayMs ?? 0);
+      if (Number.isFinite(delay) && delay > 0) {
+        setTimeout(finish, delay);
+      } else {
+        finish();
+      }
+    };
+
+    function prepareMessage(message) {
+      if (message.type === 'prepare-cached') {
+        return prepareCachedWindow(message.cachedLines, message.retrievalWindow, message.lineIds);
+      }
+      if (message.type !== 'prepare' || message.packId !== activePackId) {
+        throw new Error('transit-prep-invalid-request');
+      }
+      return selectTransitLinesFromTileBuckets(
+        activeLines,
+        activeTileBuckets,
+        message.retrievalWindow,
+        message.lineIds,
+      );
     }
-  }
-  return keys.sort();
+
+    function prepareCachedWindow(lines, retrievalWindow, lineIds) {
+      const requested = new Set(selectedLineIds(lineIds));
+      const selected = (Array.isArray(lines) ? lines : [])
+        .filter((line) => requested.has(line.id))
+        .sort((left, right) => left.id.localeCompare(right.id));
+      return {
+        lines: selected,
+        prepThread: 'worker',
+        processedLineIds: selected.map((line) => line.id).sort(),
+        processedPointCount: selected.reduce(
+          (count, line) => count + line.route.length + line.stops.length,
+          0,
+        ),
+        processedTileKeys: tileKeysForWindow(retrievalWindow).sort(),
+      };
+    }
+
+    function selectTransitLinesFromTileBuckets(lines, tileBuckets, retrievalWindow, lineIds) {
+      if (!Array.isArray(tileBuckets)) {
+        return emptySelection();
+      }
+      const requestedLineIds = new Set(selectedLineIds(lineIds));
+      const requestedTiles = new Set(tileKeysForWindow(retrievalWindow));
+      const lineTemplates = new Map(lines.map((line) => [line.id, line]));
+      const selected = new Map();
+      const processedLineIds = new Set();
+      const processedTileKeys = new Set();
+      let processedPointCount = 0;
+
+      for (const bucket of tileBuckets) {
+        if (!requestedTiles.has(bucket.key)) {
+          continue;
+        }
+        for (const bucketLine of bucket.lines) {
+          if (!requestedLineIds.has(bucketLine.lineId)) {
+            continue;
+          }
+          processedTileKeys.add(bucket.key);
+          processedLineIds.add(bucketLine.lineId);
+          const target = selected.get(bucketLine.lineId) ?? {
+            routeSegments: [],
+            routeSegmentKeys: new Set(),
+            stops: [],
+            stopIds: new Set(),
+          };
+          for (const segment of bucketLine.routeSegments) {
+            const key = segmentKey(segment);
+            if (target.routeSegmentKeys.has(key)) {
+              continue;
+            }
+            target.routeSegmentKeys.add(key);
+            target.routeSegments.push(segment);
+            processedPointCount += 2;
+          }
+          for (const stop of bucketLine.stops) {
+            if (target.stopIds.has(stop.id)) {
+              continue;
+            }
+            target.stopIds.add(stop.id);
+            target.stops.push(stop);
+            processedPointCount += 1;
+          }
+          selected.set(bucketLine.lineId, target);
+        }
+      }
+
+      const selectedLines = selectedLineIds(lineIds).flatMap((lineId) => {
+        const template = lineTemplates.get(lineId);
+        const geometry = selected.get(lineId);
+        if (!template || !geometry) {
+          return [];
+        }
+        const route = clipRouteSegmentsToRetrievalWindow(
+          geometry.routeSegments,
+          retrievalWindow,
+        );
+        const stops = geometry.stops.filter((stop) =>
+          pointIsInRetrievalWindow(stop, retrievalWindow),
+        );
+        if (route.length < 2 && stops.length === 0) {
+          return [];
+        }
+        return [{ ...template, route, stops }];
+      });
+
+      return {
+        lines: selectedLines,
+        prepThread: 'worker',
+        processedLineIds: Array.from(processedLineIds).sort(),
+        processedPointCount,
+        processedTileKeys: Array.from(processedTileKeys).sort(),
+      };
+    }
+
+    function emptySelection() {
+      return {
+        lines: [],
+        prepThread: 'worker',
+        processedLineIds: [],
+        processedPointCount: 0,
+        processedTileKeys: [],
+      };
+    }
+
+    function tileKeysForWindow(retrievalWindow) {
+      const keys = [];
+      for (let tileY = retrievalWindow.tileNorth; tileY <= retrievalWindow.tileSouth; tileY += 1) {
+        for (let tileX = retrievalWindow.tileWest; tileX <= retrievalWindow.tileEast; tileX += 1) {
+          keys.push(tileX + ':' + tileY);
+        }
+      }
+      return keys;
+    }
+
+    function selectedLineIds(lineIds) {
+      return Array.from(new Set(Array.isArray(lineIds) ? lineIds : [])).sort();
+    }
+
+    function segmentKey(segment) {
+      return segment[0].x + ',' + segment[0].y + ':' + segment[1].x + ',' + segment[1].y;
+    }
+
+    function pointIsInRetrievalWindow(point, retrievalWindow) {
+      return (
+        point.x >= retrievalWindow.west &&
+        point.x <= retrievalWindow.east &&
+        point.y >= retrievalWindow.north &&
+        point.y <= retrievalWindow.south
+      );
+    }
+
+    function clipRouteSegmentsToRetrievalWindow(segments, retrievalWindow) {
+      const points = [];
+      const seen = new Set();
+      for (const segment of segments) {
+        const clipped = clipSegmentToRetrievalWindow(segment[0], segment[1], retrievalWindow);
+        if (!clipped) {
+          continue;
+        }
+        for (const point of clipped) {
+          const key = point.x + ',' + point.y;
+          if (seen.has(key)) {
+            continue;
+          }
+          seen.add(key);
+          points.push(point);
+        }
+      }
+      return points;
+    }
+
+    function clipSegmentToRetrievalWindow(start, end, retrievalWindow) {
+      let entering = 0;
+      let leaving = 1;
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const edges = [
+        [-dx, start.x - retrievalWindow.west],
+        [dx, retrievalWindow.east - start.x],
+        [-dy, start.y - retrievalWindow.north],
+        [dy, retrievalWindow.south - start.y],
+      ];
+
+      for (const edge of edges) {
+        const direction = edge[0];
+        const distance = edge[1];
+        if (direction === 0) {
+          if (distance < 0) {
+            return undefined;
+          }
+          continue;
+        }
+        const ratio = distance / direction;
+        if (direction < 0) {
+          entering = Math.max(entering, ratio);
+        } else {
+          leaving = Math.min(leaving, ratio);
+        }
+        if (entering > leaving) {
+          return undefined;
+        }
+      }
+
+      return [
+        { x: round(start.x + entering * dx), y: round(start.y + entering * dy) },
+        { x: round(start.x + leaving * dx), y: round(start.y + leaving * dy) },
+      ];
+    }
+
+    function round(value) {
+      return Math.round(value * 100) / 100;
+    }
+  `;
 }
 
 function readDecodeDelay(): number {
