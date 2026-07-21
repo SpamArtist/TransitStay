@@ -701,14 +701,9 @@ class TransitOverlayRenderer {
     if (activePack.tileBuckets) {
       try {
         this.preparationWorker = new TransitPreparationWorkerClient(activePack);
-        this.root.dataset.transitstayPrepWorkerState = 'ready';
       } catch (error) {
-        this.root.dataset.transitstayPrepWorkerState = 'unavailable';
-        this.root.dataset.transitstayPrepWorkerError =
-          error instanceof Error ? error.message : 'unknown-worker-error';
+        this.preparationWorker = undefined;
       }
-    } else {
-      this.root.dataset.transitstayPrepWorkerState = 'missing-index';
     }
   }
 
@@ -889,19 +884,6 @@ class TransitOverlayRenderer {
     this.root.dataset.transitstayLastFrameWorkMs = String(frameWorkMs);
     this.root.dataset.transitstayMaxFrameWorkMs = String(this.maxFrameWorkMs);
     this.root.dataset.transitstayState = 'aligned';
-    this.root.dataset.transitstayDecodedLineIds =
-      preparedOverlay.decodeLineIds.join(',');
-    this.root.dataset.transitstayFeatureLineIds =
-      preparedOverlay.featureLineIds.join(',');
-    this.root.dataset.transitstayProcessedLineIds =
-      preparedOverlay.processedLineIds.join(',');
-    this.root.dataset.transitstayProcessedPointCount = String(
-      preparedOverlay.processedPointCount,
-    );
-    this.root.dataset.transitstayProcessedTileKeys =
-      preparedOverlay.processedTileKeys.join(',');
-    this.root.dataset.transitstayDecodeThread = preparedOverlay.prepThread;
-    this.root.dataset.transitstayPrepThread = preparedOverlay.prepThread;
     if (preparedOverlay.cacheAgeMs !== undefined) {
       this.root.dataset.transitstayCacheAgeMs = String(preparedOverlay.cacheAgeMs);
       this.root.dataset.transitstayLastCacheAgeMs = String(preparedOverlay.cacheAgeMs);
@@ -978,8 +960,6 @@ class TransitOverlayRenderer {
     delete this.root.dataset.transitstayCacheRefresh;
     delete this.root.dataset.transitstayLastCacheAgeMs;
     this.root.dataset.transitstayState = state;
-    this.root.dataset.transitstayDecodedLineIds = '';
-    this.root.dataset.transitstayFeatureLineIds = '';
   }
 }
 

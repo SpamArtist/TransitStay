@@ -75,8 +75,11 @@ space.
 
 Region Pack activation is fail-closed. The background service worker fetches
 and verifies the manifest, catalogue, and MVT tiles before committing anything
-to IndexedDB. The content script receives only the active decoded catalogue and
-features.
+to IndexedDB. One-time install verification may decode declared fictional tile
+artifacts to prove schema, hash, size, and compatibility before atomic commit.
+Normal activation reuses the verified default active pack without fetching or
+decoding regional geometry. Viewport rendering then prepares only selected
+Transit Lines for the active Retrieval Window.
 
 - Manifest: canonical JSON, schema version `1`, at most 8192 bytes, signed over
   the canonical manifest without its `signature` field.
@@ -137,6 +140,15 @@ Region Pack is persistent in extension-owned IndexedDB until it is replaced or
 the extension storage is cleared. Disabling, removing, reloading, closing, or
 navigating away from the fixture removes extension-owned overlay state and
 leaves the host page functional.
+
+Persistent Transit Cache entries keep public, portal-neutral prepared transit
+windows keyed by pack id, key id, version, selected Transit Line ids, and
+generic tile coordinates. Entries do not persist exact write, refresh, access,
+or visit timestamps. CLOCK eviction persists only bounded reference bits,
+generic keys, byte count, quota, and cursor. Cache-hit age shown in the overlay
+uses shared public pack freshness metadata, not per-viewport visit time; this
+keeps age truthful at pack granularity while avoiding reconstruction of viewport
+visit sequence.
 
 ## Verify
 

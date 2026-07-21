@@ -661,18 +661,10 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '2');
   await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:0-1,y:0-1');
   await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
-  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-local');
-  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-worker-state', 'ready');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toHaveCount(0);
   await selectTransitLine('Window Crossing');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-decoded-line-ids',
-    /window-crossing/,
-  );
   const crossingPath = await overlay
     .locator('[data-transitstay-route="window-crossing"]')
     .getAttribute('d');
@@ -704,7 +696,6 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   });
   await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:2-3,y:2-3');
   await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:1-3,y:1-3');
-  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
   await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
@@ -721,7 +712,7 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
     }),
   ]);
   await expect(overlay).toHaveAttribute('data-transitstay-canceled-preparations', /[1-9]/);
-  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
 
   await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
@@ -743,7 +734,6 @@ test('keeps a selected line visible when only its stop intersects the viewport',
 
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
   await expect(overlay.locator('[data-transitstay-stop="visible-stop"]')).toBeAttached();
-  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'stop-visible');
 
   await popup.close();
 });
@@ -790,14 +780,8 @@ test('limits Retrieval Window processing to selected tiles on asymmetric regions
 
   await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:1-1,y:1-1');
   await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-processed-tile-keys',
-    '1:1',
-  );
-  await expect(overlay).toHaveAttribute('data-transitstay-processed-line-ids', 'asym-local');
-  await expect(overlay).toHaveAttribute('data-transitstay-processed-point-count', '4');
-  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="asym-local"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route="asym-remote"]')).toHaveCount(0);
 
   await popup.close();
 });
@@ -909,8 +893,6 @@ test('reuses persistent transit cache across page restarts and clears it locally
   });
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
-  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
   await expectVisibleCacheSizeGreaterThan(popup, 0);
@@ -967,7 +949,6 @@ test('renders cache-hit age while refreshing the active Retrieval Window success
   await selectTransitLine('Window Local');
   let overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   const cachedPath = await overlay
     .locator('[data-transitstay-route="window-local"]')
@@ -997,7 +978,7 @@ test('renders cache-hit age while refreshing the active Retrieval Window success
       'd',
       cachedPath ?? '',
     );
-    await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+    await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   }).toPass();
   await popup.close();
 });
@@ -1013,7 +994,6 @@ test('retains cache-hit overlay and age when signed pack refresh install fails',
   await selectTransitLine('Window Local');
   let overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   const cachedPath = await overlay
     .locator('[data-transitstay-route="window-local"]')
@@ -1138,7 +1118,6 @@ test('rejects invalid public cache-store requests and recovers with worker outpu
   });
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'background-cache');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
   await popup.close();

@@ -219,6 +219,14 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 
 async function installRequiredRegionPack(): Promise<boolean> {
   try {
+    const activePack = await safeReadActiveRegionPack();
+    if (
+      activePack?.id === 'fictional-northstar-region' &&
+      activePack.version === '2026.07.20-fictional.1' &&
+      activePack.keyId === 'fictional-region-test-key-2026-07'
+    ) {
+      return true;
+    }
     await installRegionPackFromManifestUrl(FICTIONAL_REGION_PACK_MANIFEST_URL);
     return true;
   } catch {
