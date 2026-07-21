@@ -638,8 +638,61 @@ function readSupportedRegion(value: unknown): SupportedTransitRegion | undefined
         south: Number(bounds.south),
         west: Number(bounds.west),
       },
+      circle: readSupportedCircle(record.circle),
+      geodesicCircle: readSupportedGeodesicCircle(record.geodesicCircle),
       label: record.label,
       tileSize,
+    };
+  }
+}
+
+function readSupportedCircle(
+  value: unknown,
+): SupportedTransitRegion['circle'] | undefined {
+  if (value === undefined) {
+    return;
+  }
+  const record = readRecord(value);
+  const center = readRecord(record?.center);
+  const radius = Number(record?.radius);
+  if (
+    record &&
+    center &&
+    Number.isFinite(center.x) &&
+    Number.isFinite(center.y) &&
+    Number.isFinite(radius) &&
+    radius > 0
+  ) {
+    return {
+      center: { x: Number(center.x), y: Number(center.y) },
+      radius,
+    };
+  }
+}
+
+function readSupportedGeodesicCircle(
+  value: unknown,
+): SupportedTransitRegion['geodesicCircle'] | undefined {
+  if (value === undefined) {
+    return;
+  }
+  const record = readRecord(value);
+  const center = readRecord(record?.center);
+  const radiusKm = Number(record?.radiusKm);
+  if (
+    record &&
+    center &&
+    Number.isFinite(center.latitude) &&
+    Number.isFinite(center.longitude) &&
+    Number.isFinite(radiusKm) &&
+    radiusKm > 0
+  ) {
+    return {
+      center: {
+        latitude: Number(center.latitude),
+        longitude: Number(center.longitude),
+      },
+      radiusKm,
     };
   }
 }

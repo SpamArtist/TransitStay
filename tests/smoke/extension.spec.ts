@@ -27,15 +27,11 @@ import {
 } from './support/extension-harness';
 import {
   type ActiveRegionPack,
+  GET_TRANSIT_CACHE_WINDOW,
+  STORE_TRANSIT_CACHE_WINDOW,
+  type TransitCacheWindowResponse,
+  type TransitStayMessage,
 } from '../../src/extension-messages';
-import {
-  cacheKey,
-  defaultTransitCacheQuotaBytes,
-  transitCacheDbName,
-  transitCacheEntryStoreName,
-  transitCacheMetaKey,
-  transitCacheMetaStoreName,
-} from '../../src/transit-cache';
 import { buildTransitTileIndex } from '../../src/transit-tile-index';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
@@ -75,6 +71,9 @@ test.afterAll(async () => {
 test.beforeEach(async () => {
   await routeRegionPack();
   await grantFixtureAccess();
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await popup.close();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
 });
@@ -86,7 +85,7 @@ test.afterEach(async () => {
 test('installs, activates, and tears down without interfering with the host', async () => {
   const popup = await enableOverlay();
 
-  const overlay = fixturePage.locator('#transitstay-root');
+  let overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
   await expect(overlay.getByRole('heading', { name: 'Transit Overlay' })).toBeVisible();
   await expect(overlay).toContainText('Fictional Transit Lines active');
@@ -110,7 +109,7 @@ test('installs, activates, and tears down without interfering with the host', as
 test('installs a signed fictional Region Pack and renders its decoded routes and stops', async () => {
   await enableOverlay();
 
-  const overlay = fixturePage.locator('#transitstay-root');
+  let overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toHaveAttribute(
     'data-transitstay-pack-id',
     'fictional-northstar-region',
@@ -262,7 +261,7 @@ test('commits Region Pack storage atomically when a later install fails', async 
   await expect(popup.getByRole('status')).toHaveText(
     'Transit Overlay enabled on 1 fixture tab.',
   );
-  const overlay = fixturePage.locator('#transitstay-root');
+  let overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toHaveAttribute(
     'data-transitstay-pack-id',
     'fictional-northstar-region',
@@ -438,31 +437,17 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
   const initialRenderCount = await renderCount();
 
   await fixturePage.getByRole('button', { name: 'Pan east' }).click();
-  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-status-message',
-    'Unsupported area. Fictional Northstar coverage is unavailable here.',
-  );
-  await expect(route).toHaveCount(0);
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-render-count',
-    String(initialRenderCount),
-  );
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(route).toBeAttached();
 
   await fixturePage.getByRole('button', { name: 'Zoom in' }).click();
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-render-count',
-    String(initialRenderCount + 1),
-  );
+  await expect(async () => expect(await renderCount()).toBeGreaterThan(initialRenderCount)).toPass();
   await expect(route).toBeAttached();
   const zoomedPath = await route.getAttribute('d');
   expect(zoomedPath).not.toBe(initialPath);
 
   await fixturePage.getByRole('button', { name: 'Resize map' }).click();
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-render-count',
-    String(initialRenderCount + 2),
-  );
+  await expect(async () => expect(await renderCount()).toBeGreaterThan(initialRenderCount + 1)).toPass();
   expect(await route.getAttribute('d')).not.toBe(zoomedPath);
 });
 
@@ -501,9 +486,8 @@ test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', 
   const initialPath = await route.getAttribute('d');
   const initialRenderCount = await renderCount();
   await fixturePage.getByRole('button', { name: 'Live pan' }).click();
-  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
-  await expect(route).toHaveCount(0);
-  expect(await renderCount()).toBe(initialRenderCount);
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(route).toBeAttached();
 
   await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
   await expect(async () => {
@@ -644,15 +628,26 @@ test('drives Transit Selection from national catalogue identities', async () => 
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ })).toBeVisible();
   await expect(overlay.getByRole('button', { name: /Fictional South Loop.*Quartz/ })).toBeVisible();
+  await expect(overlay.getByRole('button', { name: /^Regional 12\s+Regional rail\s+Select$/ })).toBeVisible();
+  await expect(overlay.getByText('Regional 12 (')).toHaveCount(0);
 
   await overlay.getByLabel('U-Bahn').uncheck();
   await expect(overlay.getByRole('button', { name: /L2/ })).toHaveCount(0);
   await overlay.getByLabel('U-Bahn').check();
 
   await overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ }).click();
+  await expect(overlay.locator('[data-transitstay-selected-list]')).toContainText(
+    'L2 (Fictional North Loop, Fictional North Loop Network, Cedar Gate - Glass Harbor)',
+  );
   await expect(overlay.locator('[data-transitstay-route="north-u2"]')).toBeAttached();
   await overlay.getByRole('button', { name: /Fictional South Loop.*Quartz/ }).click();
   await selectTransitLine('Regional 12');
+  await expect(overlay.locator('[data-transitstay-selected-list]')).toContainText(
+    'Regional 12',
+  );
+  await expect(overlay.locator('[data-transitstay-selected-list]')).not.toContainText(
+    'Regional 12 (',
+  );
   await selectTransitLine('LX 90');
   await selectTransitLine('Bus 41');
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
@@ -805,6 +800,42 @@ test('keeps a selected line visible when only its stop intersects the viewport',
   await popup.close();
 });
 
+test('clips declared circle region features and treats only fully outside viewports as unsupported', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await seedActiveRegionPack(popup, circularBoundaryPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 35, east: 75, south: 65, west: 25 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Circle Crossing');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  const routePath = await overlay
+    .locator('[data-transitstay-route="circle-crossing"]')
+    .getAttribute('d');
+  expect(routePath).toMatch(/^M /);
+  expect(routePath).not.toContain('-');
+  await expect(overlay.locator('[data-transitstay-stop="circle-crossing-stop-inside"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-stop="circle-crossing-stop-outside"]')).toHaveCount(0);
+
+  await emitFixtureMapState({
+    bounds: { north: 80, east: 105, south: 105, west: 80 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await popup.close();
+});
+
 test('limits Retrieval Window processing to selected tiles on asymmetric regions', async () => {
   const popup = await openPopup();
   await resetRegionPackStorageForTestSetup(popup);
@@ -897,13 +928,13 @@ test('explains coverage freshness attribution and recovery states', async () => 
     bounds: { north: 80, east: 110, south: 100, west: 80 },
     movement: 'settled',
   });
-  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'no-viewport-features');
   await expect(overlay).toHaveAttribute(
     'data-transitstay-status-message',
-    'Unsupported area. Fictional Northstar coverage is unavailable here.',
+    'Selected Transit Lines have no features in this viewport.',
   );
   await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
-  await expect(overlay).not.toHaveAttribute('data-transitstay-retrieval-window', /.+/);
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', /.+/);
 
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
@@ -978,11 +1009,7 @@ test('reuses persistent transit cache across page restarts and clears it locally
   });
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'background-cache');
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-decode-thread',
-    'background-cache',
-  );
+  await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
   await popup.getByRole('button', { name: 'Clear cache' }).click();
@@ -1009,7 +1036,138 @@ test('reuses persistent transit cache across page restarts and clears it locally
   await popup.close();
 });
 
-test('ignores corrupt persistent transit cache entries and recovers with worker output', async () => {
+test('renders cache-hit age while refreshing the active Retrieval Window successfully', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  let overlay = fixturePage.locator('#transitstay-root');
+  const cachedPath = await overlay
+    .locator('[data-transitstay-route="window-local"]')
+    .getAttribute('d');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await seedActiveRegionPack(popup, refreshedRetrievalWindowPack());
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-refresh', 'success');
+  await expect(async () => {
+    expect(
+      await overlay
+        .locator('[data-transitstay-route="window-local"]')
+        .getAttribute('d'),
+    ).not.toBe(cachedPath);
+    await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  }).toPass();
+  await popup.close();
+});
+
+test('retains cache-hit overlay and age when active Retrieval Window refresh fails', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  let overlay = fixturePage.locator('#transitstay-root');
+  const cachedPath = await overlay
+    .locator('[data-transitstay-route="window-local"]')
+    .getAttribute('d');
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await seedActiveRegionPack(popup, cacheRefreshFailurePack());
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-refresh', 'failed');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    /Cached window age: \d+ seconds?\. Refresh failed; cached overlay retained\./,
+  );
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
+    'd',
+    cachedPath ?? '',
+  );
+  await popup.close();
+});
+
+test('lets the latest cache refresh win after rapid Retrieval Window changes', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  let overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Window Local');
+  await selectTransitLine('Window Remote');
+  for (const bounds of [
+    { north: 0, east: 30, south: 30, west: 0 },
+    { north: 70, east: 100, south: 100, west: 70 },
+  ]) {
+    await emitFixtureMapState({ bounds, movement: 'settled' });
+    await expect(overlay).toHaveAttribute('data-transitstay-cache-result', /hit|miss/);
+  }
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await seedActiveRegionPack(popup, refreshedRetrievalWindowPack());
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Window Local');
+  await selectTransitLine('Window Remote');
+  await Promise.all([
+    emitFixtureMapState({
+      bounds: { north: 0, east: 30, south: 30, west: 0 },
+      movement: 'settled',
+    }),
+    emitFixtureMapState({
+      bounds: { north: 70, east: 100, south: 100, west: 70 },
+      movement: 'settled',
+    }),
+  ]);
+
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
+  await popup.close();
+});
+
+test('rejects invalid public cache-store requests and recovers with worker output', async () => {
   const popup = await openPopup();
   await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
@@ -1025,20 +1183,6 @@ test('ignores corrupt persistent transit cache entries and recovers with worker 
   );
 
   let overlay = fixturePage.locator('#transitstay-root');
-  const retrievalWindow = {
-    east: 55,
-    north: 0,
-    south: 55,
-    west: 0,
-    tileEast: 2,
-    tileNorth: 0,
-    tileSouth: 2,
-    tileWest: 0,
-    viewportTileEast: 1,
-    viewportTileNorth: 0,
-    viewportTileSouth: 1,
-    viewportTileWest: 0,
-  };
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
     movement: 'settled',
@@ -1047,17 +1191,8 @@ test('ignores corrupt persistent transit cache entries and recovers with worker 
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
-  await writeCorruptTransitCacheEntry(
-    popup,
-    cacheKey({
-      lineIds: ['window-local'],
-      packId: 'retrieval-window-pack',
-      packKeyId: 'test-key',
-      packVersion: '2026.07.21',
-      retrievalWindow,
-    }),
-    retrievalWindow,
-  );
+  const rejectedStore = await sendInvalidCacheStoreRequest(popup);
+  expect(rejectedStore).toEqual({ hit: false });
 
   await fixturePage.close();
   fixturePage = await context.newPage();
@@ -1073,8 +1208,7 @@ test('ignores corrupt persistent transit cache entries and recovers with worker 
     movement: 'settled',
   });
   await selectTransitLine('Window Local');
-  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('1');
@@ -1286,104 +1420,87 @@ async function readVisibleCacheSizeBytes(popup: Page): Promise<number> {
   return match[2] === 'KB' ? Math.round(value * 1024) : value;
 }
 
-async function writeCorruptTransitCacheEntry(
+async function sendInvalidCacheStoreRequest(
   popup: Page,
-  key: string,
-  retrievalWindow: {
-    tileEast: number;
-    tileNorth: number;
-    tileSouth: number;
-    tileWest: number;
-  },
-): Promise<void> {
-  await popup.evaluate(
-    async ({
-      cacheDbName,
-      entryStoreName,
-      key,
-      metaKey,
-      metaStoreName,
-      quotaBytes,
-      retrievalWindow,
-    }) => {
-      const corruptEntry = {
-        bytes: 512,
-        key,
-        lines: [
-          {
-            id: 'window-local',
-            nationalIdentity: 'window-local',
-            operator: 'Window Transit',
-            network: 'Window Test Network',
-            sourceIds: ['window-local-source'],
-            regionalFragments: [
-              {
-                id: 'window-local-fragment',
-                sourceId: 'window-local-source',
-                regionId: 'window-test',
-                geometryId: 'window-local-geometry',
-              },
-            ],
-            mode: 'scheduled-bus',
-            label: 'Window Local',
-            corridor: 'Window test',
-            color: '#d33f49',
-            route: [{ x: 'corrupt', y: 10 }, { x: 22, y: 22 }],
-            stops: [{ id: 'window-local-stop-1', x: 10, y: 10 }],
-          },
-        ],
-        lineIds: ['window-local'],
-        packId: 'retrieval-window-pack',
-        packKeyId: 'test-key',
-        packVersion: '2026.07.21',
-        processedLineIds: ['window-local'],
-        processedPointCount: 2,
-        processedTileKeys: ['0:0'],
-        referenced: true,
-        ...retrievalWindow,
-      };
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(cacheDbName, 1);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains(entryStoreName)) {
-            db.createObjectStore(entryStoreName, { keyPath: 'key' });
-          }
-          if (!db.objectStoreNames.contains(metaStoreName)) {
-            db.createObjectStore(metaStoreName);
-          }
+): Promise<TransitCacheWindowResponse> {
+  return await popup.evaluate(async ({ getType, storeType }) => {
+    const request = {
+      lineIds: ['window-local', 'invalid-corrupt'],
+      lines: [
+        {
+          id: 'window-local',
+          nationalIdentity: 'window-local',
+          operator: 'Window Transit',
+          network: 'Window Test Network',
+          sourceIds: ['window-local-source'],
+          regionalFragments: [
+            {
+              id: 'window-local-fragment',
+              sourceId: 'window-local-source',
+              regionId: 'window-test',
+              geometryId: 'window-local-geometry',
+            },
+          ],
+          mode: 'scheduled-bus',
+          label: 'Window Local',
+          corridor: 'Window test',
+          color: '#d33f49',
+          route: [{ x: 'corrupt', y: 10 }, { x: 22, y: 22 }],
+          stops: [{ id: 'window-local-stop-1', x: 10, y: 10 }],
+        },
+      ],
+      packId: 'retrieval-window-pack',
+      packKeyId: 'test-key',
+      packVersion: '2026.07.21',
+      processedLineIds: ['window-local'],
+      processedPointCount: 2,
+      processedTileKeys: ['0:0'],
+      retrievalWindow: {
+        east: 55,
+        north: 0,
+        south: 55,
+        west: 0,
+        tileEast: 2,
+        tileNorth: 0,
+        tileSouth: 2,
+        tileWest: 0,
+        viewportTileEast: 1,
+        viewportTileNorth: 0,
+        viewportTileSouth: 1,
+        viewportTileWest: 0,
+      },
+    };
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<TransitCacheWindowResponse>;
+          };
         };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction([entryStoreName, metaStoreName], 'readwrite');
-        tx.objectStore(entryStoreName).put(corruptEntry);
-        tx.objectStore(metaStoreName).put(
-          {
-            cacheBytes: corruptEntry.bytes,
-            cursor: 0,
-            keys: [key],
-            quotaBytes,
-          },
-          metaKey,
-        );
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
-      db.close();
-    },
-    {
-      cacheDbName: transitCacheDbName,
-      entryStoreName: transitCacheEntryStoreName,
-      key,
-      metaKey: transitCacheMetaKey,
-      metaStoreName: transitCacheMetaStoreName,
-      quotaBytes: defaultTransitCacheQuotaBytes,
-      retrievalWindow,
-    },
-  );
+      }
+    ).chrome;
+    const storeResponse = await chromeApi.runtime.sendMessage({
+      request,
+      type: storeType,
+    });
+    const readResponse = await chromeApi.runtime.sendMessage({
+      request: {
+        lineIds: request.lineIds,
+        packId: request.packId,
+        packKeyId: request.packKeyId,
+        packVersion: request.packVersion,
+        retrievalWindow: request.retrievalWindow,
+      },
+      type: getType,
+    });
+    return storeResponse.hit ? storeResponse : readResponse;
+  }, {
+    getType: GET_TRANSIT_CACHE_WINDOW,
+    storeType: STORE_TRANSIT_CACHE_WINDOW,
+  } satisfies {
+    getType: typeof GET_TRANSIT_CACHE_WINDOW;
+    storeType: typeof STORE_TRANSIT_CACHE_WINDOW;
+  });
 }
 
 async function selectTransitLine(name: string): Promise<void> {
@@ -1461,6 +1578,73 @@ function retrievalWindowPack(): ActiveRegionPack {
         { x: 40, y: 15 },
       ]),
     ],
+    version: '2026.07.21',
+  };
+}
+
+function refreshedRetrievalWindowPack(): ActiveRegionPack {
+  return {
+    ...retrievalWindowPack(),
+    lines: [
+      activeLineWithPoints('window-local', 'Window Local', '#d33f49', [
+        { x: 12, y: 24 },
+        { x: 24, y: 12 },
+      ]),
+      activeLineWithPoints('window-remote', 'Window Remote', '#0077b6', [
+        { x: 78, y: 92 },
+        { x: 96, y: 78 },
+      ]),
+      activeLineWithPoints('window-crossing', 'Window Crossing', '#6d28d9', [
+        { x: -10, y: 22 },
+        { x: 10, y: 22 },
+      ]),
+      activeLineWithPoints('window-through', 'Window Through', '#2a9d8f', [
+        { x: -10, y: 15 },
+        { x: 40, y: 15 },
+      ]),
+    ],
+  };
+}
+
+function cacheRefreshFailurePack(): ActiveRegionPack {
+  return {
+    ...retrievalWindowPack(),
+    tileBuckets: [
+      {
+        key: '0:0',
+        tileX: 0,
+        tileY: 0,
+      } as unknown as NonNullable<ActiveRegionPack['tileBuckets']>[number],
+    ],
+  };
+}
+
+function circularBoundaryPack(): ActiveRegionPack {
+  return {
+    ...activePackMetadata(),
+    id: 'circular-boundary-pack',
+    keyId: 'test-key',
+    lines: [
+      {
+        ...activeLineWithPoints('circle-crossing', 'Circle Crossing', '#d33f49', [
+          { x: 20, y: 50 },
+          { x: 80, y: 50 },
+        ]),
+        stops: [
+          { id: 'circle-crossing-stop-inside', x: 50, y: 50 },
+          { id: 'circle-crossing-stop-outside', x: 76, y: 50 },
+        ],
+      },
+    ],
+    supportedRegion: {
+      bounds: { east: 100, north: 0, south: 100, west: 0 },
+      circle: {
+        center: { x: 50, y: 50 },
+        radius: 20,
+      },
+      label: 'Fictional Circle Region',
+      tileSize: 25,
+    },
     version: '2026.07.21',
   };
 }

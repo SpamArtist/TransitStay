@@ -50,6 +50,7 @@ export interface TransitCacheWindowRequest {
 }
 
 export interface TransitCacheWindowResponse {
+  cacheAgeMs?: number;
   hit: boolean;
   lines?: ActiveTransitLine[];
   processedLineIds?: string[];
@@ -145,6 +146,20 @@ export interface SupportedTransitRegion {
     north: number;
     south: number;
     west: number;
+  };
+  circle?: {
+    center: {
+      x: number;
+      y: number;
+    };
+    radius: number;
+  };
+  geodesicCircle?: {
+    center: {
+      latitude: number;
+      longitude: number;
+    };
+    radiusKm: number;
   };
   tileSize: number;
 }
