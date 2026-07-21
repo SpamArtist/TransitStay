@@ -23,6 +23,7 @@ import {
   resetRegionPackStorageForTestSetup,
   routeRegionPack as routeRegionPackFiles,
 } from './support/extension-harness';
+import type { ActiveRegionPack } from '../../src/extension-messages';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
 
@@ -495,6 +496,40 @@ test('allows four explicit Transit Line selections and preserves them on a fifth
   await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toBeAttached();
 });
 
+test('drives Transit Selection from national catalogue identities', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await seedActiveRegionPack(popup, catalogueIdentityPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay.getByRole('button', { name: /Metro North.*Central/ })).toBeVisible();
+  await expect(overlay.getByRole('button', { name: /Metro South.*Airport/ })).toBeVisible();
+
+  await overlay.getByLabel('U-Bahn').uncheck();
+  await expect(overlay.getByRole('button', { name: /U2/ })).toHaveCount(0);
+  await overlay.getByLabel('U-Bahn').check();
+
+  await overlay.getByRole('button', { name: /Metro North.*Central/ }).click();
+  await expect(overlay.locator('[data-transitstay-route="north-u2"]')).toBeAttached();
+  await overlay.getByRole('button', { name: /Metro South.*Airport/ }).click();
+  await selectTransitLine('Regional 12');
+  await selectTransitLine('IC 90');
+  await selectTransitLine('Bus 41');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+
+  await selectTransitLine('Tram 7');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="tram-7"]')).toHaveCount(0);
+
+  await popup.close();
+});
+
 test('preserves Transit Selection through viewport changes and temporary absence', async () => {
   await enableOverlay();
 
@@ -572,6 +607,87 @@ async function selectTransitLine(name: string): Promise<void> {
     .locator('#transitstay-root')
     .getByRole('button', { name: new RegExp(name) })
     .click();
+}
+
+async function seedActiveRegionPack(popup: Page, pack: ActiveRegionPack): Promise<void> {
+  await popup.evaluate(async (activePack) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-region-packs', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('active-region-pack');
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('active-region-pack', 'readwrite');
+      tx.objectStore('active-region-pack').put(activePack, 'active');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  }, pack);
+}
+
+function catalogueIdentityPack(): ActiveRegionPack {
+  return {
+    id: 'catalogue-identity-pack',
+    keyId: 'test-key',
+    version: '2026.07.21',
+    lines: [
+      activeLine('north-u2', 'u-bahn', 'U2', 'Metro North', 'Central - Harbor', '#0077b6'),
+      activeLine('south-u2', 'u-bahn', 'U2', 'Metro South', 'Airport - Hillside', '#0f766e'),
+      activeLine('regional-12', 'regional-rail', 'Regional 12', 'Regional Rail', 'West - Junction', '#b45309'),
+      activeLine('ic-90', 'long-distance-intercity-rail', 'IC 90', 'InterCity', 'Capital - South', '#6d28d9'),
+      activeLine('bus-41', 'scheduled-bus', 'Bus 41', 'City Bus', 'Depot - Park', '#d33f49'),
+      activeLine('tram-7', 'tram', 'Tram 7', 'Tramlink', 'Harbor - Museum', '#8b5cf6'),
+    ],
+  };
+}
+
+function activeLine(
+  id: string,
+  mode: ActiveRegionPack['lines'][number]['mode'],
+  label: string,
+  operator: string,
+  corridor: string,
+  color: string,
+): ActiveRegionPack['lines'][number] {
+  return {
+    id,
+    nationalIdentity: id,
+    operator,
+    network: `${operator} Network`,
+    sourceIds: [`${id}-source-a`, `${id}-source-b`],
+    regionalFragments: [
+      {
+        id: `${id}-fragment-a`,
+        sourceId: `${id}-source-a`,
+        regionId: 'city',
+        geometryId: `${id}-geometry-a`,
+      },
+      {
+        id: `${id}-fragment-b`,
+        sourceId: `${id}-source-b`,
+        regionId: 'region',
+        geometryId: `${id}-geometry-b`,
+      },
+    ],
+    mode,
+    label,
+    corridor,
+    color,
+    route: [
+      { x: 20, y: 70 },
+      { x: 30, y: 62 },
+      { x: 42, y: 50 },
+    ],
+    stops: [
+      { id: `${id}-stop-a`, x: 20, y: 70 },
+      { id: `${id}-stop-b`, x: 42, y: 50 },
+    ],
+  };
 }
 
 async function grantFixtureAccess(): Promise<void> {
