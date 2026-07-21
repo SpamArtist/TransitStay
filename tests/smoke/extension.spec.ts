@@ -447,8 +447,10 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
   expect(zoomedPath).not.toBe(initialPath);
 
   await fixturePage.getByRole('button', { name: 'Resize map' }).click();
-  await expect(async () => expect(await renderCount()).toBeGreaterThan(initialRenderCount + 1)).toPass();
-  expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+    expect(await renderCount()).toBeGreaterThan(initialRenderCount + 1);
+  }).toPass();
 });
 
 test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', async () => {
