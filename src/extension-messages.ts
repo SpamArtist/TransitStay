@@ -129,7 +129,6 @@ export interface ActiveRegionPack {
     version: string;
   }>;
   attribution?: string[];
-  installedAt?: string;
   scheduleCoverage?: {
     validFrom: string;
     validUntil: string;

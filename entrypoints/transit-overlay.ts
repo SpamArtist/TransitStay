@@ -106,16 +106,6 @@ interface PropertyMapStateSource {
   teardown(): void;
 }
 
-const adapterContractEvents = [
-  'bounds',
-  'zoom',
-  'map-dimensions',
-  'movement-lifecycle',
-  'resize',
-  'alignment-markers',
-  'mount-point',
-] as const;
-
 const transitModes: Array<{ id: TransitMode; label: string }> = [
   { id: 'scheduled-bus', label: 'Scheduled bus' },
   { id: 'tram', label: 'Tram' },
@@ -208,10 +198,6 @@ async function mountTransitStay(): Promise<void> {
   try {
     root = document.createElement('aside');
     root.id = rootId;
-    root.dataset.transitstayOwned = 'true';
-    root.dataset.transitstayPackId = activePack.id;
-    root.dataset.transitstayPackVersion = activePack.version;
-    root.dataset.transitstayPackKeyId = activePack.keyId;
     root.setAttribute('aria-label', 'TransitStay');
     root.style.cssText =
       'all:initial;display:block;pointer-events:none;position:fixed;inset:0;z-index:2147483647';
@@ -382,25 +368,24 @@ async function mountTransitStay(): Promise<void> {
       <svg
         aria-hidden="true"
         class="map-layer"
-        data-transitstay-overlay="map-layer"
       ></svg>
       <section class="panel">
         <p class="eyebrow">TransitStay</p>
         <h2>Transit Overlay</h2>
-        <p class="state" data-transitstay-status><span class="dot"></span>Fictional Transit Lines active</p>
+        <p class="state"><span class="dot"></span>Fictional Transit Lines active</p>
         <p class="section-title">Transit Modes</p>
-        <div class="mode-grid" data-transitstay-mode-list></div>
+        <div class="mode-grid"></div>
         <p class="section-title">Transit Lines</p>
-        <div class="line-list" data-transitstay-line-list></div>
+        <div class="line-list"></div>
         <p class="section-title">Selected Transit Lines</p>
-        <p class="selected-list" data-transitstay-selected-list>None selected</p>
-        <p class="limit-message" role="status" data-transitstay-limit-message></p>
+        <p class="selected-list">None selected</p>
+        <p class="limit-message" role="status"></p>
         <p class="note">Select up to four fictional Transit Lines.</p>
-        <div class="provenance" data-transitstay-provenance></div>
+        <div class="provenance"></div>
       </section>
     `;
 
-    const mapLayer = shadow.querySelector('[data-transitstay-overlay="map-layer"]');
+    const mapLayer = shadow.querySelector('.map-layer');
     if (!(mapLayer instanceof SVGSVGElement)) {
       throw new Error('TransitStay map layer is missing');
     }
@@ -411,15 +396,15 @@ async function mountTransitStay(): Promise<void> {
 
     document.documentElement.append(root);
 
-    const status = shadow.querySelector('[data-transitstay-status]');
-    const provenance = shadow.querySelector('[data-transitstay-provenance]');
+    const status = shadow.querySelector('.state');
+    const provenance = shadow.querySelector('.provenance');
     if (!(status instanceof HTMLElement) || !(provenance instanceof HTMLElement)) {
       throw new Error('TransitStay status controls are missing');
     }
     renderPackProvenance(provenance, activePack);
-    renderPackStatus(root, status, activePack);
+    renderPackStatus(status, activePack);
 
-    const selection = new TransitSelectionController(root, shadow, activePack.lines);
+    const selection = new TransitSelectionController(shadow, activePack.lines);
     renderer = new TransitOverlayRenderer(root, mapLayer, selection, status, activePack);
     selection.addEventListener('selection-change', () => {
       renderer?.renderLatest();
@@ -432,25 +417,12 @@ async function mountTransitStay(): Promise<void> {
     });
     adapter.addEventListener('invalid-state', () => {
       renderer?.failClosed();
+      renderStatus(
+        status,
+        'error',
+        'Transit preparation failed. Overlay disabled for this viewport.',
+      );
     });
-    for (const eventName of adapterContractEvents) {
-      adapter.addEventListener(eventName, (event) => {
-        if (!(event instanceof CustomEvent) || !root) {
-          return;
-        }
-
-        root.dataset.transitstayContractEvents = [
-          root.dataset.transitstayContractEvents,
-          eventName,
-        ]
-          .filter(Boolean)
-          .join(',');
-        if (eventName === 'movement-lifecycle') {
-          root.dataset.transitstayContractMovement = String(event.detail);
-        }
-      });
-    }
-
     browser.runtime.onMessage.addListener(handleRuntimeMessage);
 
     port = browser.runtime.connect({ name: 'transitstay-fixture' });
@@ -561,8 +533,6 @@ class FixturePropertyMapStateSource extends EventTarget {
       return;
     }
 
-    dispatchValidatedPropertyMapContract(this, nextState);
-
     this.latestState = nextState;
     if (nextState.movement !== 'settled' || this.renderFrame !== 0) {
       return;
@@ -661,7 +631,6 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
       ...marker,
     }));
 
-    dispatchValidatedPropertyMapContract(this, state);
     if (state.movement !== 'settled') {
       return;
     }
@@ -680,13 +649,10 @@ class LiveImmobilienScout24MapStateSource extends EventTarget {
 }
 
 class TransitOverlayRenderer {
-  private renderCount = 0;
   private renderFrame = 0;
-  private svgUpdatesThisFrame = 0;
-  private maxSvgUpdatesPerFrame = 0;
-  private maxFrameWorkMs = 0;
   private latestRequestId = 0;
   private latestState: PropertyMapState | undefined;
+  private latestCacheAgeMs: number | undefined;
   private pendingOverlay: PreparedTransitOverlay | undefined;
   private isTornDown = false;
   private readonly preparationWorker: TransitPreparationWorkerClient | undefined;
@@ -723,7 +689,6 @@ class TransitOverlayRenderer {
       this.latestRequestId += 1;
       this.clearPreparedState('coverage-expired');
       renderStatus(
-        this.root,
         this.status,
         'error',
         'Coverage expired. Update required before transit data can be shown.',
@@ -735,7 +700,6 @@ class TransitOverlayRenderer {
       this.latestRequestId += 1;
       this.clearPreparedState('unsupported-area');
       renderStatus(
-        this.root,
         this.status,
         'error',
         `Unsupported area. ${this.activePack.supportedRegion?.label ?? 'Declared pack'} coverage is unavailable here.`,
@@ -743,28 +707,19 @@ class TransitOverlayRenderer {
       return;
     }
 
-    renderPackStatus(this.root, this.status, this.activePack);
+    renderPackStatus(this.status, this.activePack);
     const requestId = ++this.latestRequestId;
     const retrievalWindow = calculateRetrievalWindow(state, this.activePack);
     const selectedLineIds = this.selection.selectedIds();
     if (!this.preparationWorker) {
       this.failClosed('worker-unavailable');
       renderStatus(
-        this.root,
         this.status,
         'error',
         'Transit preparation worker unavailable. Overlay disabled for this viewport.',
       );
       return;
     }
-    this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
-      retrievalWindow,
-    );
-    this.root.dataset.transitstayViewportTiles = viewportTileLabel(
-      retrievalWindow,
-    );
-    this.root.dataset.transitstayRequestedLineIds = selectedLineIds.join(',');
-
     void prepareTransitOverlay(
       this.activePack,
       this.preparationWorker,
@@ -775,9 +730,6 @@ class TransitOverlayRenderer {
     ).then(
       (preparedOverlay) => {
         if (this.isTornDown || requestId !== this.latestRequestId) {
-          this.root.dataset.transitstayCanceledPreparations = String(
-            Number(this.root.dataset.transitstayCanceledPreparations ?? '0') + 1,
-          );
           return;
         }
 
@@ -790,7 +742,6 @@ class TransitOverlayRenderer {
         }
         this.failClosed('worker-prep-failed');
         renderStatus(
-          this.root,
           this.status,
           'error',
           'Transit preparation failed. Overlay disabled for this viewport.',
@@ -808,7 +759,6 @@ class TransitOverlayRenderer {
     if (!this.preparationWorker || !state) {
       return;
     }
-    this.root.dataset.transitstayCacheRefresh = 'running';
     void prepareTransitOverlay(
       this.activePack,
       this.preparationWorker,
@@ -819,12 +769,8 @@ class TransitOverlayRenderer {
     ).then(
       (preparedOverlay) => {
         if (this.isTornDown || requestId !== this.latestRequestId) {
-          this.root.dataset.transitstayCanceledPreparations = String(
-            Number(this.root.dataset.transitstayCanceledPreparations ?? '0') + 1,
-          );
           return;
         }
-        this.root.dataset.transitstayCacheRefresh = 'success';
         this.pendingOverlay = preparedOverlay;
         this.scheduleAtomicReplacement();
       },
@@ -832,13 +778,10 @@ class TransitOverlayRenderer {
         if (this.isTornDown || requestId !== this.latestRequestId) {
           return;
         }
-        this.root.dataset.transitstayCacheRefresh = 'failed';
-        const age = Number(this.root.dataset.transitstayCacheAgeMs);
         renderStatus(
-          this.root,
           this.status,
           'warning',
-          `${cacheAgeText(Number.isFinite(age) ? age : undefined)} Refresh failed; cached overlay retained.`,
+          `${cacheAgeText(this.latestCacheAgeMs)} Refresh failed; cached overlay retained.`,
         );
       },
     );
@@ -851,15 +794,7 @@ class TransitOverlayRenderer {
 
     this.renderFrame = requestAnimationFrame(() => {
       this.renderFrame = 0;
-      this.svgUpdatesThisFrame = 0;
       this.replacePreparedOverlay();
-      this.maxSvgUpdatesPerFrame = Math.max(
-        this.maxSvgUpdatesPerFrame,
-        this.svgUpdatesThisFrame,
-      );
-      this.root.dataset.transitstayMaxSvgUpdatesPerFrame = String(
-        this.maxSvgUpdatesPerFrame,
-      );
     });
   }
 
@@ -869,52 +804,25 @@ class TransitOverlayRenderer {
       return;
     }
 
-    const start = performance.now();
     this.mapLayer.setAttribute(
       'viewBox',
       `0 0 ${window.innerWidth} ${window.innerHeight}`,
     );
     this.mapLayer.innerHTML = preparedOverlay.html;
     this.pendingOverlay = undefined;
-    this.svgUpdatesThisFrame += 1;
-    this.renderCount += 1;
-    const frameWorkMs = round(performance.now() - start);
-    this.maxFrameWorkMs = Math.max(this.maxFrameWorkMs, frameWorkMs);
-    this.root.dataset.transitstayRenderCount = String(this.renderCount);
-    this.root.dataset.transitstayLastFrameWorkMs = String(frameWorkMs);
-    this.root.dataset.transitstayMaxFrameWorkMs = String(this.maxFrameWorkMs);
-    this.root.dataset.transitstayState = 'aligned';
-    if (preparedOverlay.cacheAgeMs !== undefined) {
-      this.root.dataset.transitstayCacheAgeMs = String(preparedOverlay.cacheAgeMs);
-      this.root.dataset.transitstayLastCacheAgeMs = String(preparedOverlay.cacheAgeMs);
-    } else {
-      delete this.root.dataset.transitstayCacheAgeMs;
-    }
-    this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
-      preparedOverlay.retrievalWindow,
-    );
-    this.root.dataset.transitstayViewportTiles = viewportTileLabel(
-      preparedOverlay.retrievalWindow,
-    );
-    this.root.dataset.transitstayLastPath = Array.from(
-      this.mapLayer.querySelectorAll('[data-transitstay-route]'),
-    )
-      .map((route) => route.getAttribute('d') ?? '')
-      .join(' ');
+    performance.mark('transitstay:overlay-render');
+    this.latestCacheAgeMs = preparedOverlay.cacheAgeMs;
     if (
       preparedOverlay.decodeLineIds.length === 0 &&
       this.selection.selectedLines().length > 0
     ) {
-      this.root.dataset.transitstayState = 'no-viewport-features';
       renderStatus(
-        this.root,
         this.status,
         'warning',
         'Selected Transit Lines have no features in this viewport.',
       );
     } else if (preparedOverlay.cacheAgeMs !== undefined) {
       renderStatus(
-        this.root,
         this.status,
         'warning',
         `${cacheAgeText(preparedOverlay.cacheAgeMs)} Refreshing active Retrieval Window.`,
@@ -926,7 +834,7 @@ class TransitOverlayRenderer {
         preparedOverlay.retrievalWindow,
       );
     } else {
-      renderPackStatus(this.root, this.status, this.activePack);
+      renderPackStatus(this.status, this.activePack);
     }
   }
 
@@ -948,18 +856,10 @@ class TransitOverlayRenderer {
     this.root.replaceChildren();
   }
 
-  private clearPreparedState(state: string): void {
+  private clearPreparedState(_state: string): void {
     this.pendingOverlay = undefined;
     this.mapLayer.innerHTML = '';
-    delete this.root.dataset.transitstayLastPath;
-    delete this.root.dataset.transitstayRetrievalWindow;
-    delete this.root.dataset.transitstayViewportTiles;
-    delete this.root.dataset.transitstayRequestedLineIds;
-    delete this.root.dataset.transitstayCacheResult;
-    delete this.root.dataset.transitstayCacheAgeMs;
-    delete this.root.dataset.transitstayCacheRefresh;
-    delete this.root.dataset.transitstayLastCacheAgeMs;
-    this.root.dataset.transitstayState = state;
+    this.latestCacheAgeMs = undefined;
   }
 }
 
@@ -971,14 +871,12 @@ function boundsIntersectSupportedRegion(
 }
 
 function renderPackStatus(
-  root: HTMLElement,
   status: HTMLElement,
   pack: ActiveRegionPack,
 ): void {
   const coverageState = scheduleCoverageState(pack);
   if (coverageState === 'expired') {
     renderStatus(
-      root,
       status,
       'error',
       'Coverage expired. Update required before transit data can be shown.',
@@ -990,7 +888,6 @@ function renderPackStatus(
   const expiryText = coverageExpiryText(pack);
   if (coverageState === 'expiring') {
     renderStatus(
-      root,
       status,
       'warning',
       `Coverage update due soon. ${[staleText, expiryText].filter(Boolean).join(' ')}`,
@@ -999,7 +896,6 @@ function renderPackStatus(
   }
 
   renderStatus(
-    root,
     status,
     staleText ? 'warning' : 'ok',
     [staleText ?? 'Fictional Transit Lines active', expiryText]
@@ -1009,15 +905,12 @@ function renderPackStatus(
 }
 
 function renderStatus(
-  root: HTMLElement,
   status: HTMLElement,
   tone: 'ok' | 'warning' | 'error',
   message: string,
 ): void {
   const dotClass = tone === 'ok' ? 'dot' : `dot ${tone}`;
   status.innerHTML = `<span class="${dotClass}"></span>${message}`;
-  root.dataset.transitstayCoverageStatus = tone;
-  root.dataset.transitstayStatusMessage = message;
 }
 
 function scheduleCoverageState(
@@ -1038,7 +931,7 @@ function packAgeText(pack: ActiveRegionPack): string | undefined {
   if (!pack.scheduleCoverage) {
     return;
   }
-  const generatedAt = pack.generatedAt ?? pack.installedAt;
+  const generatedAt = pack.generatedAt;
   if (!generatedAt) {
     return;
   }
@@ -1224,7 +1117,11 @@ async function decodeSelectedTransitLines(
   selectedLineIds: string[],
   retrievalWindow: RetrievalWindow,
 ): Promise<TransitPreparationResult> {
-  const cachedLines = await readCachedTransitWindow(selectedLineIds, retrievalWindow);
+  const cachedLines = await readCachedTransitWindow(
+    activePack,
+    selectedLineIds,
+    retrievalWindow,
+  );
   if (cachedLines) {
     return cachedLines;
   }
@@ -1237,6 +1134,7 @@ async function decodeSelectedTransitLines(
 }
 
 async function readCachedTransitWindow(
+  activePack: ActiveRegionPack,
   selectedLineIds: string[],
   retrievalWindow: RetrievalWindow,
 ): Promise<TransitPreparationResult | undefined> {
@@ -1249,14 +1147,6 @@ async function readCachedTransitWindow(
       processedTileKeys: [],
     };
   }
-  const root = document.getElementById(rootId);
-  const packId = root?.dataset.transitstayPackId;
-  const packVersion = root?.dataset.transitstayPackVersion;
-  const packKeyId = root?.dataset.transitstayPackKeyId;
-  if (!packId || !packVersion || !packKeyId) {
-    return;
-  }
-
   try {
     const response = await browser.runtime.sendMessage<
       Extract<TransitStayMessage, { type: typeof GET_TRANSIT_CACHE_WINDOW }>,
@@ -1264,17 +1154,15 @@ async function readCachedTransitWindow(
     >({
       request: {
         lineIds: selectedLineIds,
-        packId,
-        packKeyId,
-        packVersion,
+        packId: activePack.id,
+        packKeyId: activePack.keyId,
+        packVersion: activePack.version,
         retrievalWindow,
       },
       type: GET_TRANSIT_CACHE_WINDOW,
     });
-    root.dataset.transitstayCacheResult = response.hit ? 'hit' : 'miss';
     return transitPreparationResultFromCache(response);
   } catch {
-    root.dataset.transitstayCacheResult = 'failed';
     return;
   }
 }
@@ -1413,20 +1301,6 @@ class TransitPreparationWorkerClient {
   }
 }
 
-function retrievalWindowLabel(retrievalWindow: RetrievalWindow): string {
-  return [
-    `x:${retrievalWindow.tileWest}-${retrievalWindow.tileEast}`,
-    `y:${retrievalWindow.tileNorth}-${retrievalWindow.tileSouth}`,
-  ].join(',');
-}
-
-function viewportTileLabel(retrievalWindow: RetrievalWindow): string {
-  return [
-    `x:${retrievalWindow.viewportTileWest}-${retrievalWindow.viewportTileEast}`,
-    `y:${retrievalWindow.viewportTileNorth}-${retrievalWindow.viewportTileSouth}`,
-  ].join(',');
-}
-
 class TransitSelectionController extends EventTarget {
   private readonly activeModes = new Set<TransitMode>(
     transitModes.map(({ id }) => id),
@@ -1438,15 +1312,14 @@ class TransitSelectionController extends EventTarget {
   private readonly limitMessage: HTMLElement;
 
   constructor(
-    private readonly root: HTMLElement,
     shadow: ShadowRoot,
     private readonly lines: ActiveTransitLine[],
   ) {
     super();
-    const modeList = shadow.querySelector('[data-transitstay-mode-list]');
-    const lineList = shadow.querySelector('[data-transitstay-line-list]');
-    const selectedList = shadow.querySelector('[data-transitstay-selected-list]');
-    const limitMessage = shadow.querySelector('[data-transitstay-limit-message]');
+    const modeList = shadow.querySelector('.mode-grid');
+    const lineList = shadow.querySelector('.line-list');
+    const selectedList = shadow.querySelector('.selected-list');
+    const limitMessage = shadow.querySelector('.limit-message');
     if (
       !(modeList instanceof HTMLElement) ||
       !(lineList instanceof HTMLElement) ||
@@ -1481,7 +1354,7 @@ class TransitSelectionController extends EventTarget {
       return;
     }
 
-    const mode = input.dataset.transitstayMode as TransitMode | undefined;
+    const mode = input.value as TransitMode | undefined;
     if (!mode) {
       return;
     }
@@ -1497,13 +1370,13 @@ class TransitSelectionController extends EventTarget {
 
   private readonly handleLineClick = (event: Event): void => {
     const button = (event.target as Element | null)?.closest(
-      '[data-transitstay-line]',
+      '.line-button',
     );
     if (!(button instanceof HTMLButtonElement)) {
       return;
     }
 
-    const lineId = button.dataset.transitstayLine;
+    const lineId = button.value;
     if (!lineId) {
       return;
     }
@@ -1536,7 +1409,7 @@ class TransitSelectionController extends EventTarget {
           <label class="mode-option">
             <input
               type="checkbox"
-              data-transitstay-mode="${mode.id}"
+              value="${mode.id}"
               ${this.activeModes.has(mode.id) ? 'checked' : ''}
             />
             ${mode.label}
@@ -1554,7 +1427,7 @@ class TransitSelectionController extends EventTarget {
           <button
             type="button"
             class="line-button"
-            data-transitstay-line="${line.id}"
+            value="${line.id}"
             aria-pressed="${selected}"
           >
             <span class="swatch" style="background:${line.color}"></span>
@@ -1572,7 +1445,6 @@ class TransitSelectionController extends EventTarget {
       selectedLines.length === 0
         ? 'None selected'
         : selectedLines.map((line) => lineDisplayName(line, this.lines)).join(', ');
-    this.root.dataset.transitstaySelectionCount = String(selectedLines.length);
   }
 }
 
@@ -1631,31 +1503,6 @@ function validatePropertyMapState(candidate: unknown): PropertyMapState | undefi
   }
 
   return state;
-}
-
-function dispatchValidatedPropertyMapContract(
-  target: EventTarget,
-  state: PropertyMapState,
-): void {
-  target.dispatchEvent(new CustomEvent('bounds', { detail: { ...state.bounds } }));
-  target.dispatchEvent(new CustomEvent('zoom', { detail: state.zoom }));
-  target.dispatchEvent(
-    new CustomEvent('map-dimensions', { detail: { ...state.dimensions } }),
-  );
-  target.dispatchEvent(
-    new CustomEvent('movement-lifecycle', { detail: state.movement }),
-  );
-  target.dispatchEvent(
-    new CustomEvent('resize', { detail: { ...state.dimensions } }),
-  );
-  target.dispatchEvent(
-    new CustomEvent('alignment-markers', {
-      detail: state.alignmentMarkers.map((marker) => ({ ...marker })),
-    }),
-  );
-  target.dispatchEvent(
-    new CustomEvent('mount-point', { detail: { ...state.mountPoint } }),
-  );
 }
 
 function findLiveMapElement(root: ParentNode): HTMLElement | undefined {
