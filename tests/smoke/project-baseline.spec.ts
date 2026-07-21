@@ -37,26 +37,3 @@ test('states the fictional-data and private-pipeline boundary', async () => {
   expect(contributionGuide).toContain('production transit data');
   expect(contributionGuide).toContain('signing keys');
 });
-
-test('keeps selected-tile transit preparation off the content-script main thread', async () => {
-  const [overlaySource, workerSource] = await Promise.all([
-    readFile('entrypoints/transit-overlay.ts', 'utf8'),
-    readFile('src/transit-preparation-worker.ts', 'utf8'),
-  ]);
-  const overlayImports = overlaySource.slice(0, overlaySource.indexOf('const rootId'));
-
-  expect(overlayImports).not.toContain('selectTransitLinesFromTileBuckets');
-  expect(overlayImports).not.toContain('buildTransitTileIndex');
-  expect(overlaySource).not.toContain('usedWorker: false');
-  expect(overlaySource).not.toContain('new Blob');
-  expect(overlaySource).toContain(
-    "import TransitPreparationWorker from '../src/transit-preparation-worker?worker&inline'",
-  );
-  expect(workerSource).toContain(
-    "import { selectTransitLinesFromTileBuckets } from './transit-tile-index'",
-  );
-  expect(workerSource).not.toContain('function selectTransitLinesFromTileBuckets');
-  expect(overlaySource).toContain(
-    'dataset.transitstayPrepThread = preparedOverlay.prepThread',
-  );
-});

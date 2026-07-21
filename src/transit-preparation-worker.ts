@@ -18,7 +18,6 @@ type TransitPreparationRequest =
       type: 'init';
     }
   | {
-      decodeDelayMs: number;
       lineIds: string[];
       packId: string;
       requestId: number;
@@ -41,23 +40,15 @@ self.onmessage = (
     return;
   }
 
-  const finish = (): void => {
-    try {
-      const result = prepareWindow(message);
-      self.postMessage({ ok: true, requestId: message.requestId, result });
-    } catch (error) {
-      self.postMessage({
-        error: error instanceof Error ? error.message : 'transit-prep-failed',
-        ok: false,
-        requestId: message.requestId,
-      });
-    }
-  };
-
-  if (Number.isFinite(message.decodeDelayMs) && message.decodeDelayMs > 0) {
-    setTimeout(finish, message.decodeDelayMs);
-  } else {
-    finish();
+  try {
+    const result = prepareWindow(message);
+    self.postMessage({ ok: true, requestId: message.requestId, result });
+  } catch (error) {
+    self.postMessage({
+      error: error instanceof Error ? error.message : 'transit-prep-failed',
+      ok: false,
+      requestId: message.requestId,
+    });
   }
 };
 

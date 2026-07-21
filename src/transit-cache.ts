@@ -5,6 +5,8 @@ import type {
   TransitCacheWindowRequest,
   TransitCacheWindowResponse,
   TransitCacheWindowStoreRequest,
+  TransitMode,
+  TransitRetrievalWindow,
 } from './extension-messages';
 
 export const transitCacheDbName = 'transitstay-persistent-transit-cache';
@@ -37,6 +39,13 @@ interface TransitCacheMeta {
   keys: string[];
   quotaBytes: number;
 }
+
+type TransitCacheKeyRequest = Omit<TransitCacheWindowRequest, 'retrievalWindow'> & {
+  retrievalWindow: Pick<
+    TransitRetrievalWindow,
+    'tileEast' | 'tileNorth' | 'tileSouth' | 'tileWest'
+  >;
+};
 
 export async function readTransitCacheStatus(): Promise<TransitCacheStatus> {
   const db = await openTransitCacheDb();
@@ -71,13 +80,7 @@ export async function readOrCreateTransitCacheWindow(
     const cached = await readEntry(db, key);
     if (cached) {
       await markReferenced(db, key);
-      return {
-        hit: true,
-        lines: cached.lines,
-        processedLineIds: cached.processedLineIds,
-        processedPointCount: cached.processedPointCount,
-        processedTileKeys: cached.processedTileKeys,
-      };
+      return projectEntryToResponse(cached);
     }
 
     return { hit: false };
@@ -92,20 +95,15 @@ export async function storeTransitCacheWindow(
 ): Promise<TransitCacheWindowResponse> {
   const db = await openTransitCacheDb();
   try {
-    await writeEntry(db, buildEntry(activePack, request));
-    return {
-      hit: true,
-      lines: request.lines,
-      processedLineIds: request.processedLineIds,
-      processedPointCount: request.processedPointCount,
-      processedTileKeys: request.processedTileKeys,
-    };
+    const entry = buildEntry(activePack, request);
+    await writeEntry(db, entry);
+    return projectEntryToResponse(entry);
   } finally {
     db.close();
   }
 }
 
-export function cacheKey(request: TransitCacheWindowRequest): string {
+export function cacheKey(request: TransitCacheKeyRequest): string {
   const window = request.retrievalWindow;
   return [
     request.packId,
@@ -121,6 +119,7 @@ function buildEntry(
   activePack: ActiveRegionPack,
   request: TransitCacheWindowStoreRequest,
 ): TransitCacheEntry {
+  assertValidWindowRequest(request);
   const window = request.retrievalWindow;
   const entry = {
     bytes: 0,
@@ -148,14 +147,24 @@ function buildEntry(
   ) {
     throw new Error('transit-cache-pack-mismatch');
   }
-  return { ...entry, bytes: measuredBytes(entry) };
+  const measuredEntry = { ...entry, bytes: measuredBytes(entry) };
+  const validated = readCacheEntry(measuredEntry);
+  if (!validated) {
+    throw new Error('transit-cache-invalid-entry');
+  }
+  return validated;
 }
 
 async function readEntry(
   db: IDBDatabase,
   key: string,
 ): Promise<TransitCacheEntry | undefined> {
-  return await readFromStore<TransitCacheEntry>(db, transitCacheEntryStoreName, key);
+  const raw = await readFromStore<unknown>(db, transitCacheEntryStoreName, key);
+  const entry = readCacheEntry(raw);
+  if (!entry) {
+    await removeCorruptEntry(db, key, raw);
+  }
+  return entry;
 }
 
 async function markReferenced(db: IDBDatabase, key: string): Promise<void> {
@@ -169,6 +178,22 @@ async function markReferenced(db: IDBDatabase, key: string): Promise<void> {
       }
     };
   });
+}
+
+async function removeCorruptEntry(
+  db: IDBDatabase,
+  key: string,
+  raw: unknown,
+): Promise<void> {
+  const meta = await readMeta(db);
+  if (!meta.keys.includes(key)) {
+    await runReadWrite(db, [transitCacheEntryStoreName], (tx) => {
+      tx.objectStore(transitCacheEntryStoreName).delete(key);
+    });
+    return;
+  }
+  const bytes = readPositiveInteger(readRecord(raw)?.bytes) ?? 0;
+  await removeKey(db, meta, key, bytes);
 }
 
 async function writeEntry(db: IDBDatabase, entry: TransitCacheEntry): Promise<void> {
@@ -301,6 +326,7 @@ function normalizeMeta(value: unknown): TransitCacheMeta {
 
 function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
   const record = readRecord(value);
+  const retrievalWindow = readRetrievalWindow(record);
   if (
     !record ||
     typeof record.key !== 'string' ||
@@ -315,7 +341,8 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     !Number.isSafeInteger(record.processedPointCount) ||
     !Array.isArray(record.processedTileKeys) ||
     !record.processedTileKeys.every((key) => typeof key === 'string') ||
-    !Array.isArray(record.lines)
+    !Array.isArray(record.lines) ||
+    !retrievalWindow
   ) {
     return;
   }
@@ -323,7 +350,196 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
   if (!bytes) {
     return;
   }
-  return record as unknown as TransitCacheEntry;
+  const lineIds = selectedLineIds(record.lineIds);
+  const lines = record.lines.map(readActiveTransitLine);
+  const validLines = lines.filter((line): line is ActiveTransitLine => !!line);
+  if (
+    validLines.length !== lines.length ||
+    validLines.some((line) => !lineIds.includes(line.id)) ||
+    record.key !== cacheKey({
+      lineIds,
+      packId: record.packId,
+      packKeyId: record.packKeyId,
+      packVersion: record.packVersion,
+      retrievalWindow,
+    })
+  ) {
+    return;
+  }
+  const entry = {
+    bytes,
+    key: record.key,
+    lines: validLines,
+    lineIds,
+    packId: record.packId,
+    packKeyId: record.packKeyId,
+    packVersion: record.packVersion,
+    processedLineIds: selectedLineIds(record.processedLineIds),
+    processedPointCount: Number(record.processedPointCount),
+    processedTileKeys: selectedLineIds(record.processedTileKeys),
+    referenced: record.referenced,
+    tileEast: retrievalWindow.tileEast,
+    tileNorth: retrievalWindow.tileNorth,
+    tileSouth: retrievalWindow.tileSouth,
+    tileWest: retrievalWindow.tileWest,
+  };
+  return entry.bytes === measuredBytes({ ...entry, bytes: 0 }) ? entry : undefined;
+}
+
+function projectEntryToResponse(entry: TransitCacheEntry): TransitCacheWindowResponse {
+  return {
+    hit: true,
+    lines: entry.lines.map((line) => ({
+      ...line,
+      route: line.route.map((point) => ({ x: point.x, y: point.y })),
+      stops: line.stops.map((stop) => ({ id: stop.id, x: stop.x, y: stop.y })),
+    })),
+    processedLineIds: [...entry.processedLineIds],
+    processedPointCount: entry.processedPointCount,
+    processedTileKeys: [...entry.processedTileKeys],
+  };
+}
+
+function assertValidWindowRequest(request: TransitCacheWindowStoreRequest): void {
+  if (
+    !hasValidFullRetrievalWindow(request.retrievalWindow) ||
+    !readRetrievalWindow({
+      tileEast: request.retrievalWindow.tileEast,
+      tileNorth: request.retrievalWindow.tileNorth,
+      tileSouth: request.retrievalWindow.tileSouth,
+      tileWest: request.retrievalWindow.tileWest,
+    }) ||
+    !Array.isArray(request.lines) ||
+    request.lines.some((line) => !readActiveTransitLine(line)) ||
+    !Number.isSafeInteger(request.processedPointCount) ||
+    request.processedPointCount < 0
+  ) {
+    throw new Error('transit-cache-invalid-entry');
+  }
+}
+
+function hasValidFullRetrievalWindow(window: TransitRetrievalWindow): boolean {
+  return [
+    window.east,
+    window.north,
+    window.south,
+    window.west,
+    window.tileEast,
+    window.tileNorth,
+    window.tileSouth,
+    window.tileWest,
+    window.viewportTileEast,
+    window.viewportTileNorth,
+    window.viewportTileSouth,
+    window.viewportTileWest,
+  ].every(Number.isFinite);
+}
+
+function readRetrievalWindow(
+  record: Record<string, unknown> | undefined,
+): Pick<
+  TransitRetrievalWindow,
+  'tileEast' | 'tileNorth' | 'tileSouth' | 'tileWest'
+> | undefined {
+  if (
+    !record ||
+    !Number.isSafeInteger(record.tileEast) ||
+    !Number.isSafeInteger(record.tileNorth) ||
+    !Number.isSafeInteger(record.tileSouth) ||
+    !Number.isSafeInteger(record.tileWest) ||
+    Number(record.tileWest) > Number(record.tileEast) ||
+    Number(record.tileNorth) > Number(record.tileSouth)
+  ) {
+    return;
+  }
+  return {
+    tileEast: Number(record.tileEast),
+    tileNorth: Number(record.tileNorth),
+    tileSouth: Number(record.tileSouth),
+    tileWest: Number(record.tileWest),
+  };
+}
+
+function readActiveTransitLine(value: unknown): ActiveTransitLine | undefined {
+  const record = readRecord(value);
+  if (
+    !record ||
+    typeof record.id !== 'string' ||
+    typeof record.nationalIdentity !== 'string' ||
+    typeof record.operator !== 'string' ||
+    typeof record.network !== 'string' ||
+    !Array.isArray(record.sourceIds) ||
+    !record.sourceIds.every((id) => typeof id === 'string') ||
+    !Array.isArray(record.regionalFragments) ||
+    !record.regionalFragments.every(hasValidRegionalFragment) ||
+    !isTransitMode(record.mode) ||
+    typeof record.label !== 'string' ||
+    typeof record.corridor !== 'string' ||
+    typeof record.color !== 'string' ||
+    !Array.isArray(record.route) ||
+    !Array.isArray(record.stops)
+  ) {
+    return;
+  }
+  const route = record.route.map(readPoint);
+  const stops = record.stops.map(readStop);
+  if (
+    route.some((point) => !point) ||
+    stops.some((stop) => !stop) ||
+    (route.length < 2 && stops.length === 0)
+  ) {
+    return;
+  }
+  return {
+    color: record.color,
+    corridor: record.corridor,
+    id: record.id,
+    label: record.label,
+    mode: record.mode,
+    nationalIdentity: record.nationalIdentity,
+    network: record.network,
+    operator: record.operator,
+    regionalFragments: record.regionalFragments,
+    route: route as ActiveTransitLine['route'],
+    sourceIds: record.sourceIds,
+    stops: stops as ActiveTransitLine['stops'],
+  };
+}
+
+function hasValidRegionalFragment(value: unknown): value is ActiveTransitLine['regionalFragments'][number] {
+  const record = readRecord(value);
+  return (
+    !!record &&
+    typeof record.id === 'string' &&
+    typeof record.sourceId === 'string' &&
+    typeof record.regionId === 'string' &&
+    typeof record.geometryId === 'string'
+  );
+}
+
+function readPoint(value: unknown): { x: number; y: number } | undefined {
+  const record = readRecord(value);
+  if (!record || !Number.isFinite(record.x) || !Number.isFinite(record.y)) {
+    return;
+  }
+  return { x: Number(record.x), y: Number(record.y) };
+}
+
+function readStop(value: unknown): { id: string; x: number; y: number } | undefined {
+  const record = readRecord(value);
+  const point = readPoint(record);
+  return point && typeof record?.id === 'string' ? { id: record.id, ...point } : undefined;
+}
+
+function isTransitMode(value: unknown): value is TransitMode {
+  return (
+    value === 'scheduled-bus' ||
+    value === 'tram' ||
+    value === 'u-bahn' ||
+    value === 's-bahn' ||
+    value === 'regional-rail' ||
+    value === 'long-distance-intercity-rail'
+  );
 }
 
 function measuredBytes(value: unknown): number {
