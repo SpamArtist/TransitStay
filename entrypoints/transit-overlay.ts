@@ -62,6 +62,29 @@ interface ProjectedPoint {
   y: number;
 }
 
+interface RetrievalWindow {
+  east: number;
+  north: number;
+  south: number;
+  west: number;
+  tileEast: number;
+  tileNorth: number;
+  tileSouth: number;
+  tileWest: number;
+  viewportTileEast: number;
+  viewportTileNorth: number;
+  viewportTileSouth: number;
+  viewportTileWest: number;
+}
+
+interface PreparedTransitOverlay {
+  decodeLineIds: string[];
+  featureLineIds: string[];
+  html: string;
+  retrievalWindow: RetrievalWindow;
+  usedWorker: boolean;
+}
+
 interface PropertyMapStateSource {
   readonly mapElement: HTMLElement;
   addEventListener(
@@ -95,6 +118,10 @@ const transitModes: Array<{ id: TransitMode; label: string }> = [
 ];
 
 const alphaSelectionLimit = 4;
+const retrievalTileSize = 25;
+const retrievalWorldMax = 100;
+const retrievalWorldMin = 0;
+const retrievalBoundaryEpsilon = 1e-9;
 
 export default defineUnlistedScript(() => {
   if (document.getElementById(rootId)) {
@@ -627,7 +654,10 @@ class TransitOverlayRenderer {
   private svgUpdatesThisFrame = 0;
   private maxSvgUpdatesPerFrame = 0;
   private maxFrameWorkMs = 0;
+  private latestRequestId = 0;
   private latestState: PropertyMapState | undefined;
+  private pendingOverlay: PreparedTransitOverlay | undefined;
+  private isTornDown = false;
 
   constructor(
     private readonly root: HTMLElement,
@@ -641,6 +671,40 @@ class TransitOverlayRenderer {
   }
 
   renderLatest(): void {
+    const state = this.latestState;
+    if (!state || this.isTornDown) {
+      return;
+    }
+
+    const requestId = ++this.latestRequestId;
+    const retrievalWindow = calculateRetrievalWindow(state);
+    const selectedLines = this.selection.selectedLines();
+    this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
+      retrievalWindow,
+    );
+    this.root.dataset.transitstayViewportTiles = viewportTileLabel(
+      retrievalWindow,
+    );
+    this.root.dataset.transitstayRequestedLineIds = selectedLines
+      .map((line) => line.id)
+      .join(',');
+
+    void prepareTransitOverlay(selectedLines, state, retrievalWindow).then(
+      (preparedOverlay) => {
+        if (this.isTornDown || requestId !== this.latestRequestId) {
+          this.root.dataset.transitstayCanceledPreparations = String(
+            Number(this.root.dataset.transitstayCanceledPreparations ?? '0') + 1,
+          );
+          return;
+        }
+
+        this.pendingOverlay = preparedOverlay;
+        this.scheduleAtomicReplacement();
+      },
+    );
+  }
+
+  private scheduleAtomicReplacement(): void {
     if (this.renderFrame !== 0) {
       return;
     }
@@ -648,7 +712,7 @@ class TransitOverlayRenderer {
     this.renderFrame = requestAnimationFrame(() => {
       this.renderFrame = 0;
       this.svgUpdatesThisFrame = 0;
-      this.renderNow();
+      this.replacePreparedOverlay();
       this.maxSvgUpdatesPerFrame = Math.max(
         this.maxSvgUpdatesPerFrame,
         this.svgUpdatesThisFrame,
@@ -659,9 +723,9 @@ class TransitOverlayRenderer {
     });
   }
 
-  private renderNow(): void {
-    const state = this.latestState;
-    if (!state) {
+  private replacePreparedOverlay(): void {
+    const preparedOverlay = this.pendingOverlay;
+    if (!preparedOverlay) {
       return;
     }
 
@@ -670,11 +734,8 @@ class TransitOverlayRenderer {
       'viewBox',
       `0 0 ${window.innerWidth} ${window.innerHeight}`,
     );
-    const renderedLines = this.selection
-      .selectedLines()
-      .map((line) => renderTransitLine(line, state))
-      .join('');
-    this.mapLayer.innerHTML = renderedLines;
+    this.mapLayer.innerHTML = preparedOverlay.html;
+    this.pendingOverlay = undefined;
     this.svgUpdatesThisFrame += 1;
     this.renderCount += 1;
     const frameWorkMs = round(performance.now() - start);
@@ -683,6 +744,19 @@ class TransitOverlayRenderer {
     this.root.dataset.transitstayLastFrameWorkMs = String(frameWorkMs);
     this.root.dataset.transitstayMaxFrameWorkMs = String(this.maxFrameWorkMs);
     this.root.dataset.transitstayState = 'aligned';
+    this.root.dataset.transitstayDecodedLineIds =
+      preparedOverlay.decodeLineIds.join(',');
+    this.root.dataset.transitstayFeatureLineIds =
+      preparedOverlay.featureLineIds.join(',');
+    this.root.dataset.transitstayDecodeThread = preparedOverlay.usedWorker
+      ? 'worker'
+      : 'fallback';
+    this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
+      preparedOverlay.retrievalWindow,
+    );
+    this.root.dataset.transitstayViewportTiles = viewportTileLabel(
+      preparedOverlay.retrievalWindow,
+    );
     this.root.dataset.transitstayLastPath = Array.from(
       this.mapLayer.querySelectorAll('[data-transitstay-route]'),
     )
@@ -691,12 +765,17 @@ class TransitOverlayRenderer {
   }
 
   failClosed(): void {
+    this.latestRequestId += 1;
+    this.pendingOverlay = undefined;
     this.mapLayer.innerHTML = '';
     delete this.root.dataset.transitstayLastPath;
     this.root.dataset.transitstayState = 'failed-closed';
   }
 
   teardown(): void {
+    this.isTornDown = true;
+    this.latestRequestId += 1;
+    this.pendingOverlay = undefined;
     if (this.renderFrame !== 0) {
       cancelAnimationFrame(this.renderFrame);
       this.renderFrame = 0;
@@ -704,6 +783,179 @@ class TransitOverlayRenderer {
     this.mapLayer.innerHTML = '';
     this.root.replaceChildren();
   }
+}
+
+function calculateRetrievalWindow(state: PropertyMapState): RetrievalWindow {
+  const tileMax = Math.floor(
+    (retrievalWorldMax - retrievalWorldMin - retrievalBoundaryEpsilon) /
+      retrievalTileSize,
+  );
+  const viewportTileWest = clampTile(state.bounds.west);
+  const viewportTileEast = clampTile(state.bounds.east - retrievalBoundaryEpsilon);
+  const viewportTileNorth = clampTile(state.bounds.north);
+  const viewportTileSouth = clampTile(
+    state.bounds.south - retrievalBoundaryEpsilon,
+  );
+  const tileWest = Math.max(0, viewportTileWest - 1);
+  const tileEast = Math.min(tileMax, viewportTileEast + 1);
+  const tileNorth = Math.max(0, viewportTileNorth - 1);
+  const tileSouth = Math.min(tileMax, viewportTileSouth + 1);
+
+  return {
+    east: tileBoundary(tileEast + 1),
+    north: tileBoundary(tileNorth),
+    south: tileBoundary(tileSouth + 1),
+    west: tileBoundary(tileWest),
+    tileEast,
+    tileNorth,
+    tileSouth,
+    tileWest,
+    viewportTileEast,
+    viewportTileNorth,
+    viewportTileSouth,
+    viewportTileWest,
+  };
+}
+
+function clampTile(value: number): number {
+  const rawTile = Math.floor((value - retrievalWorldMin) / retrievalTileSize);
+  const tileMax = Math.floor(
+    (retrievalWorldMax - retrievalWorldMin - retrievalBoundaryEpsilon) /
+      retrievalTileSize,
+  );
+  return Math.min(tileMax, Math.max(0, rawTile));
+}
+
+function tileBoundary(tile: number): number {
+  return retrievalWorldMin + tile * retrievalTileSize;
+}
+
+async function prepareTransitOverlay(
+  selectedLines: ActiveTransitLine[],
+  state: PropertyMapState,
+  retrievalWindow: RetrievalWindow,
+): Promise<PreparedTransitOverlay> {
+  const decodeLines = await decodeSelectedTransitLines(
+    selectedLines,
+    retrievalWindow,
+  );
+  const renderedLines = decodeLines.flatMap((line) =>
+    renderTransitLine(line, state, retrievalWindow),
+  );
+
+  return {
+    decodeLineIds: decodeLines.map((line) => line.id),
+    featureLineIds: renderedLines.map(({ lineId }) => lineId),
+    html: renderedLines.map(({ html }) => html).join(''),
+    retrievalWindow,
+    usedWorker: decodeLines.usedWorker,
+  };
+}
+
+async function decodeSelectedTransitLines(
+  selectedLines: ActiveTransitLine[],
+  retrievalWindow: RetrievalWindow,
+): Promise<ActiveTransitLine[] & { usedWorker: boolean }> {
+  const decodeDelayMs = readDecodeDelay();
+  try {
+    return await decodeSelectedTransitLinesInWorker(
+      selectedLines,
+      retrievalWindow,
+      decodeDelayMs,
+    );
+  } catch {
+    const decodedLines = await new Promise<ActiveTransitLine[]>((resolve) => {
+      window.setTimeout(() => {
+        resolve(
+          selectedLines.filter((line) =>
+            lineHasPointInRetrievalWindow(line, retrievalWindow),
+          ),
+        );
+      }, decodeDelayMs);
+    });
+    return Object.assign(decodedLines, { usedWorker: false });
+  }
+}
+
+async function decodeSelectedTransitLinesInWorker(
+  selectedLines: ActiveTransitLine[],
+  retrievalWindow: RetrievalWindow,
+  decodeDelayMs: number,
+): Promise<ActiveTransitLine[] & { usedWorker: boolean }> {
+  const workerScript = `
+    self.onmessage = (event) => {
+      const { selectedLines, retrievalWindow, decodeDelayMs } = event.data;
+      const pointInWindow = (point) =>
+        point.x >= retrievalWindow.west &&
+        point.x <= retrievalWindow.east &&
+        point.y >= retrievalWindow.north &&
+        point.y <= retrievalWindow.south;
+      const lineInWindow = (line) =>
+        line.route.some(pointInWindow) || line.stops.some(pointInWindow);
+      setTimeout(() => {
+        self.postMessage(selectedLines.filter(lineInWindow));
+      }, decodeDelayMs);
+    };
+  `;
+  const workerUrl = URL.createObjectURL(
+    new Blob([workerScript], { type: 'text/javascript' }),
+  );
+  const worker = new Worker(workerUrl);
+  try {
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = (event: MessageEvent<ActiveTransitLine[]>) => {
+        resolve(Object.assign(event.data, { usedWorker: true }));
+      };
+      worker.onerror = () => reject(new Error('Transit feature worker failed'));
+      worker.postMessage({ decodeDelayMs, retrievalWindow, selectedLines });
+    });
+  } finally {
+    worker.terminate();
+    URL.revokeObjectURL(workerUrl);
+  }
+}
+
+function readDecodeDelay(): number {
+  const delay = (
+    window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: unknown }
+  ).__transitstayDecodeDelayMs;
+  return typeof delay === 'number' ? delay : 16;
+}
+
+function lineHasPointInRetrievalWindow(
+  line: ActiveTransitLine,
+  retrievalWindow: RetrievalWindow,
+): boolean {
+  return (
+    line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) ||
+    line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
+  );
+}
+
+function pointIsInRetrievalWindow(
+  point: ActiveTransitLine['route'][number],
+  retrievalWindow: RetrievalWindow,
+): boolean {
+  return (
+    point.x >= retrievalWindow.west &&
+    point.x <= retrievalWindow.east &&
+    point.y >= retrievalWindow.north &&
+    point.y <= retrievalWindow.south
+  );
+}
+
+function retrievalWindowLabel(retrievalWindow: RetrievalWindow): string {
+  return [
+    `x:${retrievalWindow.tileWest}-${retrievalWindow.tileEast}`,
+    `y:${retrievalWindow.tileNorth}-${retrievalWindow.tileSouth}`,
+  ].join(',');
+}
+
+function viewportTileLabel(retrievalWindow: RetrievalWindow): string {
+  return [
+    `x:${retrievalWindow.viewportTileWest}-${retrievalWindow.viewportTileEast}`,
+    `y:${retrievalWindow.viewportTileNorth}-${retrievalWindow.viewportTileSouth}`,
+  ].join(',');
 }
 
 class TransitSelectionController extends EventTarget {
@@ -1172,9 +1424,17 @@ function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function renderTransitLine(line: ActiveTransitLine, state: PropertyMapState): string {
+function renderTransitLine(
+  line: ActiveTransitLine,
+  state: PropertyMapState,
+  retrievalWindow: RetrievalWindow,
+): Array<{ html: string; lineId: string }> {
+  if (!lineHasPointInRetrievalWindow(line, retrievalWindow)) {
+    return [];
+  }
+
   if (!line.route.some((point) => pointIsInBounds(point, state))) {
-    return '';
+    return [];
   }
 
   const projectedRoute = line.route.map((point) => project(point, state));
@@ -1194,7 +1454,12 @@ function renderTransitLine(line: ActiveTransitLine, state: PropertyMapState): st
     })
     .join('');
 
-  return `<path class="transit-route" data-transitstay-route="${line.id}" d="${routePath}" stroke="${line.color}"></path>${stops}`;
+  return [
+    {
+      html: `<path class="transit-route" data-transitstay-route="${line.id}" d="${routePath}" stroke="${line.color}"></path>${stops}`,
+      lineId: line.id,
+    },
+  ];
 }
 
 function pointIsInBounds(
