@@ -95,6 +95,17 @@ export interface ActiveTransitLine {
   stops: ReadonlyArray<{ id: string; x: number; y: number }>;
 }
 
+export interface TransitTileBucket {
+  key: string;
+  tileX: number;
+  tileY: number;
+  lines: Array<{
+    lineId: string;
+    routeSegments: Array<[{ x: number; y: number }, { x: number; y: number }]>;
+    stops: Array<{ id: string; x: number; y: number }>;
+  }>;
+}
+
 export interface ActiveRegionPack {
   id: string;
   version: string;
@@ -112,6 +123,7 @@ export interface ActiveRegionPack {
   };
   supportedRegion?: SupportedTransitRegion;
   lines: ActiveTransitLine[];
+  tileBuckets?: TransitTileBucket[];
 }
 
 export interface SupportedTransitRegion {

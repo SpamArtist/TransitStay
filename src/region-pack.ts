@@ -4,6 +4,7 @@ import type {
   SupportedTransitRegion,
   TransitMode,
 } from './extension-messages';
+import { buildTransitTileIndex } from './transit-tile-index';
 
 export const regionPackDbName = 'transitstay-region-packs';
 export const regionPackStoreName = 'active-region-pack';
@@ -412,6 +413,7 @@ function buildActivePack(
     scheduleCoverage: metadata.scheduleCoverage,
     sourceVersions: metadata.sourceVersions,
     supportedRegion: metadata.supportedRegion,
+    tileBuckets: buildTransitTileIndex(lines, metadata.supportedRegion),
   };
 }
 
@@ -481,8 +483,18 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
     scheduleCoverage: coverage,
     sourceVersions: readSourceVersions(record.sourceVersions),
     supportedRegion: readSupportedRegion(record.supportedRegion),
+    tileBuckets: expired ? [] : readTransitTileBuckets(record.tileBuckets),
     version: record.version,
   };
+}
+
+function readTransitTileBuckets(
+  value: unknown,
+): ActiveRegionPack['tileBuckets'] | undefined {
+  if (!Array.isArray(value)) {
+    return;
+  }
+  return value as ActiveRegionPack['tileBuckets'];
 }
 
 function readPoints(value: unknown[]): Array<{ x: number; y: number }> {

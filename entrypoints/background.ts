@@ -18,11 +18,11 @@ import {
   type TransitStayMessage,
   type TransitStayTarget,
 } from '../src/extension-messages';
-import { clipLinesToRetrievalWindow } from '../src/retrieval-window';
 import {
   installRegionPackFromManifestUrl,
   readActiveRegionPack,
 } from '../src/region-pack';
+import { selectTransitLinesFromTileBuckets } from '../src/transit-tile-index';
 import {
   clearTransitCache,
   readOrCreateTransitCacheWindow,
@@ -104,10 +104,12 @@ async function getTransitCacheWindow(
   } catch {
     return {
       hit: false,
-      lines: clipLinesToRetrievalWindow(
-        activePack.lines.filter((line) => message.request.lineIds.includes(line.id)),
+      lines: selectTransitLinesFromTileBuckets(
+        activePack.lines,
+        activePack.tileBuckets,
         message.request.retrievalWindow,
-      ),
+        message.request.lineIds,
+      ).lines,
     };
   }
 }
