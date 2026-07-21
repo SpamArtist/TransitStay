@@ -347,6 +347,24 @@ test('does not present expired or not-yet-valid schedule coverage as current', a
   await popup.close();
 });
 
+test('fails closed when required pack provenance or schedule metadata is missing', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  const { generatedAt: _generatedAt, ...missingGeneratedAt } = retrievalWindowPack();
+  await seedActiveRegionPack(popup, missingGeneratedAt);
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+  await popup.close();
+});
+
 test('isolates activation failure from an incompatible host page', async () => {
   const pageErrors: string[] = [];
   fixturePage.on('pageerror', (error) => pageErrors.push(String(error)));
@@ -616,18 +634,18 @@ test('drives Transit Selection from national catalogue identities', async () => 
   );
 
   const overlay = fixturePage.locator('#transitstay-root');
-  await expect(overlay.getByRole('button', { name: /Metro North.*Central/ })).toBeVisible();
-  await expect(overlay.getByRole('button', { name: /Metro South.*Airport/ })).toBeVisible();
+  await expect(overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ })).toBeVisible();
+  await expect(overlay.getByRole('button', { name: /Fictional South Loop.*Quartz/ })).toBeVisible();
 
   await overlay.getByLabel('U-Bahn').uncheck();
-  await expect(overlay.getByRole('button', { name: /U2/ })).toHaveCount(0);
+  await expect(overlay.getByRole('button', { name: /L2/ })).toHaveCount(0);
   await overlay.getByLabel('U-Bahn').check();
 
-  await overlay.getByRole('button', { name: /Metro North.*Central/ }).click();
+  await overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ }).click();
   await expect(overlay.locator('[data-transitstay-route="north-u2"]')).toBeAttached();
-  await overlay.getByRole('button', { name: /Metro South.*Airport/ }).click();
+  await overlay.getByRole('button', { name: /Fictional South Loop.*Quartz/ }).click();
   await selectTransitLine('Regional 12');
-  await selectTransitLine('IC 90');
+  await selectTransitLine('LX 90');
   await selectTransitLine('Bus 41');
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
 
@@ -689,6 +707,17 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toHaveCount(0);
+  await selectTransitLine('Window Crossing');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-decoded-line-ids',
+    /window-crossing/,
+  );
+  const crossingPath = await overlay
+    .locator('[data-transitstay-route="window-crossing"]')
+    .getAttribute('d');
+  expect(crossingPath).toMatch(/^M \d/);
+  expect(crossingPath).not.toContain('-');
 
   const retainedPath = await overlay
     .locator('[data-transitstay-route="window-local"]')
@@ -711,7 +740,7 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
   await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
-  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '2');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '3');
   await expect(overlay).toHaveAttribute('data-transitstay-max-svg-updates-per-frame', '1');
 
   await fixturePage.evaluate(() => {
@@ -767,8 +796,8 @@ test('explains coverage freshness attribution and recovery states', async () => 
     /Valid until 2026-08-10\./,
   );
   await expect(overlay).toContainText('Pack generated: 2026-07-01');
-  await expect(overlay).toContainText('Source versions: MVG GTFS 2026.07.01');
-  await expect(overlay).toContainText('Transit attribution: MVG; OpenStreetMap contributors');
+  await expect(overlay).toContainText('Source versions: Fictional Schedule 2026.07.01');
+  await expect(overlay).toContainText('Transit attribution: Fictional Transit Authors; Fictional Map Authors');
 
   await selectTransitLine('Window Local');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
@@ -916,9 +945,12 @@ test('enforces transit cache quota, evicts with second-chance state, and isolate
   });
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
   await selectTransitLine('Window Remote');
-  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
   const quotaStatus = await readTransitCacheStatusForTest(popup);
   expect(quotaStatus.sizeBytes).toBeLessThanOrEqual(quotaStatus.quotaBytes);
+  const quotaMeta = await readTransitCacheMetaForTest(popup);
+  expect(quotaMeta.keys).toEqual([...quotaMeta.keys].sort());
+  expect(JSON.stringify(quotaMeta)).not.toMatch(/timestamp|lastAccess|accessed|visited|order/i);
 
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
@@ -988,6 +1020,7 @@ function activePackFixture(scheduleCoverage: {
   validUntil: string;
 }): ActiveRegionPack {
   return {
+    ...activePackMetadata(),
     id: 'fictional-northstar-region',
     keyId: 'fictional-region-test-key-2026-07',
     lines: [
@@ -1126,6 +1159,36 @@ async function expectPersistentTransitCacheHasNoPortalData(popup: Page): Promise
   );
 }
 
+async function readTransitCacheMetaForTest(
+  popup: Page,
+): Promise<{ keys: string[]; cursor: number }> {
+  return await popup.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-persistent-transit-cache', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<{ keys: string[]; cursor: number }>((resolve, reject) => {
+        const tx = db.transaction('cache-metadata', 'readonly');
+        const request = tx.objectStore('cache-metadata').get('clock');
+        request.onsuccess = () => {
+          const record = request.result as { keys?: unknown; cursor?: unknown } | undefined;
+          resolve({
+            cursor: typeof record?.cursor === 'number' ? record.cursor : 0,
+            keys: Array.isArray(record?.keys)
+              ? record.keys.filter((key): key is string => typeof key === 'string')
+              : [],
+          });
+        };
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
 async function expectActiveRegionPackStillExists(popup: Page): Promise<void> {
   const activePack = await popup.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -1194,22 +1257,24 @@ async function expectUnrelatedPreferenceStillExists(popup: Page): Promise<void> 
 
 function catalogueIdentityPack(): ActiveRegionPack {
   return {
+    ...activePackMetadata(),
     id: 'catalogue-identity-pack',
     keyId: 'test-key',
     version: '2026.07.21',
     lines: [
-      activeLine('north-u2', 'u-bahn', 'U2', 'Metro North', 'Central - Harbor', '#0077b6'),
-      activeLine('south-u2', 'u-bahn', 'U2', 'Metro South', 'Airport - Hillside', '#0f766e'),
-      activeLine('regional-12', 'regional-rail', 'Regional 12', 'Regional Rail', 'West - Junction', '#b45309'),
-      activeLine('ic-90', 'long-distance-intercity-rail', 'IC 90', 'InterCity', 'Capital - South', '#6d28d9'),
-      activeLine('bus-41', 'scheduled-bus', 'Bus 41', 'City Bus', 'Depot - Park', '#d33f49'),
-      activeLine('tram-7', 'tram', 'Tram 7', 'Tramlink', 'Harbor - Museum', '#8b5cf6'),
+      activeLine('north-u2', 'u-bahn', 'L2', 'Fictional North Loop', 'Cedar Gate - Glass Harbor', '#0077b6'),
+      activeLine('south-u2', 'u-bahn', 'L2', 'Fictional South Loop', 'Quartz Pier - Slate Hill', '#0f766e'),
+      activeLine('regional-12', 'regional-rail', 'Regional 12', 'Fictional Regional', 'West Spoke - Pine Junction', '#b45309'),
+      activeLine('ic-90', 'long-distance-intercity-rail', 'LX 90', 'Fictional Express', 'Capital Pier - South Loom', '#6d28d9'),
+      activeLine('bus-41', 'scheduled-bus', 'Bus 41', 'Fictional Bus', 'Depot - Pebble Park', '#d33f49'),
+      activeLine('tram-7', 'tram', 'Tram 7', 'Fictional Tram', 'Harbor Loop - Museum Hill', '#8b5cf6'),
     ],
   };
 }
 
 function retrievalWindowPack(): ActiveRegionPack {
   return {
+    ...activePackMetadata(),
     id: 'retrieval-window-pack',
     keyId: 'test-key',
     lines: [
@@ -1221,6 +1286,10 @@ function retrievalWindowPack(): ActiveRegionPack {
         { x: 82, y: 82 },
         { x: 92, y: 92 },
       ]),
+      activeLineWithPoints('window-crossing', 'Window Crossing', '#6d28d9', [
+        { x: -10, y: 22 },
+        { x: 10, y: 22 },
+      ]),
     ],
     version: '2026.07.21',
   };
@@ -1228,7 +1297,7 @@ function retrievalWindowPack(): ActiveRegionPack {
 
 function freshnessPack(): ActiveRegionPack {
   return {
-    attribution: ['MVG', 'OpenStreetMap contributors'],
+    attribution: ['Fictional Transit Authors', 'Fictional Map Authors'],
     generatedAt: '2026-07-01T00:00:00Z',
     id: 'freshness-pack',
     installedAt: '2026-07-01T00:00:00Z',
@@ -1243,8 +1312,23 @@ function freshnessPack(): ActiveRegionPack {
       validFrom: '2026-01-01T00:00:00Z',
       validUntil: '2026-08-10T23:59:59Z',
     },
-    sourceVersions: [{ name: 'MVG GTFS', version: '2026.07.01' }],
+    sourceVersions: [{ name: 'Fictional Schedule', version: '2026.07.01' }],
     version: '2026.07.01',
+  };
+}
+
+function activePackMetadata(): Pick<
+  ActiveRegionPack,
+  'attribution' | 'generatedAt' | 'scheduleCoverage' | 'sourceVersions'
+> {
+  return {
+    attribution: ['Fictional Transit Authors'],
+    generatedAt: '2026-07-21T00:00:00Z',
+    scheduleCoverage: {
+      validFrom: '2026-07-01T00:00:00Z',
+      validUntil: '2026-09-30T23:59:59Z',
+    },
+    sourceVersions: [{ name: 'Fictional Schedule', version: '2026.07.21' }],
   };
 }
 

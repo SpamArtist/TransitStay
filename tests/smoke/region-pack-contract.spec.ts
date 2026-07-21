@@ -46,19 +46,19 @@ test('keeps Transit Line Identity independent of label, source, city, and geomet
       lines: [
         {
           ...line('national-ic-90', 'long-distance-intercity-rail'),
-          label: 'ICE 90',
-          sourceIds: ['city-feed-ic-90', 'region-feed-ice-90'],
+          label: 'LX 90',
+          sourceIds: ['sector-feed-lx-90', 'belt-feed-lx-90'],
           regionalFragments: [
             {
-              id: 'ic-90-city-fragment',
-              sourceId: 'city-feed-ic-90',
-              regionId: 'munich-city',
+              id: 'lx-90-sector-fragment',
+              sourceId: 'sector-feed-lx-90',
+              regionId: 'fictional-sector',
               geometryId: 'geom-a',
             },
             {
-              id: 'ic-90-region-fragment',
-              sourceId: 'region-feed-ice-90',
-              regionId: 'bavaria-region',
+              id: 'lx-90-belt-fragment',
+              sourceId: 'belt-feed-lx-90',
+              regionId: 'fictional-belt',
               geometryId: 'geom-b',
             },
           ],
@@ -71,7 +71,7 @@ test('keeps Transit Line Identity independent of label, source, city, and geomet
   expect(catalogue.lines[0]).toMatchObject({
     id: 'national-ic-90',
     nationalIdentity: 'national-ic-90',
-    sourceIds: ['city-feed-ic-90', 'region-feed-ice-90'],
+    sourceIds: ['sector-feed-lx-90', 'belt-feed-lx-90'],
   });
   expect(catalogue.lines[0]?.regionalFragments).toHaveLength(2);
 });
@@ -84,25 +84,25 @@ test('qualifies duplicate public labels and rejects unresolved label collisions'
       lines: [
         {
           ...line('north-u2', 'u-bahn'),
-          label: 'U2',
-          operator: 'Metro North',
-          network: 'Metro',
-          corridor: 'Central - Harbor',
+          label: 'L2',
+          operator: 'Fictional North Loop',
+          network: 'Fictional Loop',
+          corridor: 'Cedar Gate - Glass Harbor',
         },
         {
           ...line('south-u2', 'u-bahn'),
-          label: 'U2',
-          operator: 'Metro South',
-          network: 'Metro',
-          corridor: 'Airport - Hillside',
+          label: 'L2',
+          operator: 'Fictional South Loop',
+          network: 'Fictional Loop',
+          corridor: 'Quartz Pier - Slate Hill',
         },
       ],
     }),
     packId,
   );
   expect(qualified.lines.map((line) => line.operator)).toEqual([
-    'Metro North',
-    'Metro South',
+    'Fictional North Loop',
+    'Fictional South Loop',
   ]);
 
   expectCatalogueError({
@@ -111,17 +111,17 @@ test('qualifies duplicate public labels and rejects unresolved label collisions'
     lines: [
       {
         ...line('north-u2', 'u-bahn'),
-        label: 'U2',
-        operator: 'Metro',
-        network: 'Metro',
-        corridor: 'Central - Harbor',
+        label: 'L2',
+        operator: 'Fictional Loop',
+        network: 'Fictional Loop',
+        corridor: 'Cedar Gate - Glass Harbor',
       },
       {
         ...line('duplicate-u2', 'u-bahn'),
-        label: 'U2',
-        operator: 'Metro',
-        network: 'Metro',
-        corridor: 'Central - Harbor',
+        label: 'L2',
+        operator: 'Fictional Loop',
+        network: 'Fictional Loop',
+        corridor: 'Cedar Gate - Glass Harbor',
       },
     ],
   });

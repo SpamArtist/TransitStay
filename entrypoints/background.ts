@@ -15,11 +15,11 @@ import {
   type ActivationResult,
   type TransitCacheStatus,
   type TransitCacheWindowResponse,
-  type TransitRetrievalWindow,
   type TransitOverlayStatus,
   type TransitStayMessage,
   type TransitStayTarget,
 } from '../src/extension-messages';
+import { clipLinesToRetrievalWindow } from '../src/retrieval-window';
 import {
   installRegionPackFromManifestUrl,
   readActiveRegionPack,
@@ -113,10 +113,9 @@ async function getTransitCacheWindow(
   } catch {
     return {
       hit: false,
-      lines: activePack.lines.filter(
-        (line) =>
-          message.request.lineIds.includes(line.id) &&
-          lineHasPointInRetrievalWindow(line, message.request.retrievalWindow),
+      lines: clipLinesToRetrievalWindow(
+        activePack.lines.filter((line) => message.request.lineIds.includes(line.id)),
+        message.request.retrievalWindow,
       ),
     };
   }
@@ -128,28 +127,6 @@ async function safeReadTransitCacheStatus(): Promise<TransitCacheStatus> {
   } catch {
     return { quotaBytes: 0, sizeBytes: 0 };
   }
-}
-
-function lineHasPointInRetrievalWindow(
-  line: ActiveRegionPack['lines'][number],
-  retrievalWindow: TransitRetrievalWindow,
-): boolean {
-  return (
-    line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) ||
-    line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
-  );
-}
-
-function pointIsInRetrievalWindow(
-  point: ActiveRegionPack['lines'][number]['route'][number],
-  retrievalWindow: TransitRetrievalWindow,
-): boolean {
-  return (
-    point.x >= retrievalWindow.west &&
-    point.x <= retrievalWindow.east &&
-    point.y >= retrievalWindow.north &&
-    point.y <= retrievalWindow.south
-  );
 }
 
 async function activateOnTargetTabs(
