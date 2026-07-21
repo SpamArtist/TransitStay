@@ -16,6 +16,11 @@ import {
 import {
   lineHasFeatureInRetrievalWindow,
 } from '../src/retrieval-window';
+import {
+  boundsIntersectSupportedRegion as regionIntersectsBounds,
+  clipRouteToSupportedRegion as clipRouteToRegion,
+  pointIsInSupportedRegion,
+} from '../src/supported-region-geometry';
 import type { TransitTileSelection } from '../src/transit-tile-index';
 import TransitPreparationWorker from '../src/transit-preparation-worker?worker&inline';
 
@@ -982,59 +987,7 @@ function boundsIntersectSupportedRegion(
   bounds: PropertyMapState['bounds'],
   pack: ActiveRegionPack,
 ): boolean {
-  const region = supportedRegionForPack(pack);
-  if (region.circle) {
-    return rectangleIntersectsCircle(bounds, region.circle);
-  }
-  if (region.geodesicCircle) {
-    return rectangleIntersectsGeodesicCircle(bounds, region.geodesicCircle);
-  }
-  return (
-    bounds.east >= region.bounds.west &&
-    bounds.west <= region.bounds.east &&
-    bounds.south >= region.bounds.north &&
-    bounds.north <= region.bounds.south
-  );
-}
-
-function rectangleIntersectsCircle(
-  bounds: PropertyMapState['bounds'],
-  circle: NonNullable<ActiveRegionPack['supportedRegion']>['circle'],
-): boolean {
-  if (!circle) {
-    return false;
-  }
-  const closestX = Math.min(bounds.east, Math.max(bounds.west, circle.center.x));
-  const closestY = Math.min(bounds.south, Math.max(bounds.north, circle.center.y));
-  return Math.hypot(closestX - circle.center.x, closestY - circle.center.y) <= circle.radius;
-}
-
-function rectangleIntersectsGeodesicCircle(
-  bounds: PropertyMapState['bounds'],
-  circle: NonNullable<ActiveRegionPack['supportedRegion']>['geodesicCircle'],
-): boolean {
-  if (!circle) {
-    return false;
-  }
-  const samples = [
-    { x: bounds.west, y: bounds.north },
-    { x: bounds.east, y: bounds.north },
-    { x: bounds.east, y: bounds.south },
-    { x: bounds.west, y: bounds.south },
-    { x: (bounds.west + bounds.east) / 2, y: (bounds.north + bounds.south) / 2 },
-    { x: circle.center.longitude, y: circle.center.latitude },
-  ];
-  return samples.some((point) => {
-    if (
-      point.x < bounds.west ||
-      point.x > bounds.east ||
-      point.y < bounds.north ||
-      point.y > bounds.south
-    ) {
-      return false;
-    }
-    return geodesicDistanceKm(point.y, point.x, circle.center.latitude, circle.center.longitude) <= circle.radiusKm;
-  });
+  return regionIntersectsBounds(bounds, supportedRegionForPack(pack));
 }
 
 function renderPackStatus(
@@ -2039,169 +1992,7 @@ function clipRouteToSupportedRegion(
   route: ReadonlyArray<ActiveTransitLine['route'][number]>,
   region: NonNullable<ActiveRegionPack['supportedRegion']>,
 ): ActiveTransitLine['route'][number][] {
-  const clipped: ActiveTransitLine['route'][number][] = [];
-  for (let index = 1; index < route.length; index += 1) {
-    const start = route[index - 1];
-    const end = route[index];
-    if (!start || !end) {
-      continue;
-    }
-    const segment = clipSegmentToSupportedRegion(start, end, region);
-    if (!segment) {
-      continue;
-    }
-    pushProjectedPoint(clipped, segment[0]);
-    pushProjectedPoint(clipped, segment[1]);
-  }
-  return clipped;
-}
-
-function clipSegmentToSupportedRegion(
-  start: ActiveTransitLine['route'][number],
-  end: ActiveTransitLine['route'][number],
-  region: NonNullable<ActiveRegionPack['supportedRegion']>,
-): [ActiveTransitLine['route'][number], ActiveTransitLine['route'][number]] | undefined {
-  if (region.circle) {
-    return clipSegmentToCircle(start, end, region.circle);
-  }
-  if (region.geodesicCircle) {
-    return clipSegmentToGeodesicCircle(start, end, region.geodesicCircle);
-  }
-  return [start, end];
-}
-
-function clipSegmentToCircle(
-  start: ActiveTransitLine['route'][number],
-  end: ActiveTransitLine['route'][number],
-  circle: NonNullable<ActiveRegionPack['supportedRegion']>['circle'],
-): [ActiveTransitLine['route'][number], ActiveTransitLine['route'][number]] | undefined {
-  if (!circle) {
-    return;
-  }
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  const fx = start.x - circle.center.x;
-  const fy = start.y - circle.center.y;
-  const a = dx * dx + dy * dy;
-  const b = 2 * (fx * dx + fy * dy);
-  const c = fx * fx + fy * fy - circle.radius * circle.radius;
-  const roots = [0, 1];
-  const discriminant = b * b - 4 * a * c;
-  if (discriminant >= 0 && a > 0) {
-    const root = Math.sqrt(discriminant);
-    roots.push((-b - root) / (2 * a), (-b + root) / (2 * a));
-  }
-  const sorted = roots
-    .filter((value) => value >= 0 && value <= 1)
-    .sort((left, right) => left - right);
-  for (let index = 1; index < sorted.length; index += 1) {
-    const enter = sorted[index - 1] ?? 0;
-    const leave = sorted[index] ?? 1;
-    const mid = (enter + leave) / 2;
-    const midPoint = interpolatePoint(start, end, mid);
-    if (pointIsInSupportedRegion(midPoint, { bounds: zeroBounds(), label: '', tileSize: 1, circle })) {
-      return [interpolatePoint(start, end, enter), interpolatePoint(start, end, leave)];
-    }
-  }
-}
-
-function clipSegmentToGeodesicCircle(
-  start: ActiveTransitLine['route'][number],
-  end: ActiveTransitLine['route'][number],
-  circle: NonNullable<ActiveRegionPack['supportedRegion']>['geodesicCircle'],
-): [ActiveTransitLine['route'][number], ActiveTransitLine['route'][number]] | undefined {
-  if (!circle) {
-    return;
-  }
-  const samples = 32;
-  let enter: number | undefined;
-  let leave: number | undefined;
-  for (let index = 0; index <= samples; index += 1) {
-    const t = index / samples;
-    const point = interpolatePoint(start, end, t);
-    if (pointIsInSupportedRegion(point, { bounds: zeroBounds(), label: '', tileSize: 1, geodesicCircle: circle })) {
-      enter ??= t;
-      leave = t;
-    }
-  }
-  return enter === undefined || leave === undefined
-    ? undefined
-    : [interpolatePoint(start, end, enter), interpolatePoint(start, end, leave)];
-}
-
-function pointIsInSupportedRegion(
-  point: ActiveTransitLine['route'][number],
-  region: NonNullable<ActiveRegionPack['supportedRegion']>,
-): boolean {
-  if (region.circle) {
-    return (
-      Math.hypot(point.x - region.circle.center.x, point.y - region.circle.center.y) <=
-      region.circle.radius
-    );
-  }
-  if (region.geodesicCircle) {
-    return (
-      geodesicDistanceKm(
-        point.y,
-        point.x,
-        region.geodesicCircle.center.latitude,
-        region.geodesicCircle.center.longitude,
-      ) <= region.geodesicCircle.radiusKm
-    );
-  }
-  return (
-    point.x >= region.bounds.west &&
-    point.x <= region.bounds.east &&
-    point.y >= region.bounds.north &&
-    point.y <= region.bounds.south
-  );
-}
-
-function geodesicDistanceKm(
-  latitude: number,
-  longitude: number,
-  centerLatitude: number,
-  centerLongitude: number,
-): number {
-  const earthRadiusKm = 6371.0088;
-  const lat1 = toRadians(latitude);
-  const lat2 = toRadians(centerLatitude);
-  const deltaLat = toRadians(centerLatitude - latitude);
-  const deltaLon = toRadians(centerLongitude - longitude);
-  const a =
-    Math.sin(deltaLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2;
-  return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function toRadians(value: number): number {
-  return (value * Math.PI) / 180;
-}
-
-function interpolatePoint(
-  start: ActiveTransitLine['route'][number],
-  end: ActiveTransitLine['route'][number],
-  t: number,
-): ActiveTransitLine['route'][number] {
-  return {
-    x: start.x + (end.x - start.x) * t,
-    y: start.y + (end.y - start.y) * t,
-  };
-}
-
-function pushProjectedPoint(
-  points: ActiveTransitLine['route'][number][],
-  point: ActiveTransitLine['route'][number],
-): void {
-  const previous = points.at(-1);
-  if (previous && previous.x === point.x && previous.y === point.y) {
-    return;
-  }
-  points.push(point);
-}
-
-function zeroBounds(): NonNullable<ActiveRegionPack['supportedRegion']>['bounds'] {
-  return { east: 0, north: 0, south: 0, west: 0 };
+  return clipRouteToRegion(route, region);
 }
 
 function modeLabel(mode: TransitMode): string {
