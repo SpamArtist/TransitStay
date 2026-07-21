@@ -1,4 +1,9 @@
-import type { ActiveRegionPack, ActiveTransitLine, TransitMode } from './extension-messages';
+import type {
+  ActiveRegionPack,
+  ActiveTransitLine,
+  SupportedTransitRegion,
+  TransitMode,
+} from './extension-messages';
 
 export const regionPackDbName = 'transitstay-region-packs';
 export const regionPackStoreName = 'active-region-pack';
@@ -26,6 +31,7 @@ export interface RegionPackManifest {
     validFrom: string;
     validUntil: string;
   };
+  supportedRegion?: SupportedTransitRegion;
   compatibility: {
     minExtensionVersion: string;
     maxSchemaVersion: number;
@@ -137,6 +143,7 @@ export async function installRegionPackFromManifestUrl(
   const stopFeatures = decodeMvtLayer(stopsBytes, 'stops');
   assertKnownLineIds(catalogue, routeFeatures, stopFeatures);
   const activePack = buildActivePack(manifest, catalogue, routeFeatures, stopFeatures);
+  assertActivatableScheduleCoverage(activePack.scheduleCoverage);
   await commitActiveRegionPack(activePack);
   return activePack;
 }
@@ -404,6 +411,7 @@ function buildActivePack(
     lines,
     scheduleCoverage: metadata.scheduleCoverage,
     sourceVersions: metadata.sourceVersions,
+    supportedRegion: metadata.supportedRegion,
   };
 }
 
@@ -419,6 +427,7 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
     !readSourceVersions(record.sourceVersions) ||
     !readStringArray(record.attribution) ||
     !readScheduleCoverage(record.scheduleCoverage) ||
+    !readSupportedRegion(record.supportedRegion) ||
     isScheduleCoverageNotYetValid(record.scheduleCoverage)
   ) {
     return;
@@ -461,15 +470,17 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
   }
 
   const coverage = readScheduleCoverage(record.scheduleCoverage);
+  const expired = isScheduleCoverageExpired(coverage);
   return {
     attribution: readStringArray(record.attribution),
     generatedAt: isIsoDate(record.generatedAt) ? record.generatedAt : undefined,
     id: record.id,
     installedAt: isIsoDate(record.installedAt) ? record.installedAt : undefined,
     keyId: record.keyId,
-    lines,
+    lines: expired ? [] : lines,
     scheduleCoverage: coverage,
     sourceVersions: readSourceVersions(record.sourceVersions),
+    supportedRegion: readSupportedRegion(record.supportedRegion),
     version: record.version,
   };
 }
@@ -525,7 +536,11 @@ function readRequiredPackMetadata(
 ): Required<
   Pick<
     ActiveRegionPack,
-    'attribution' | 'generatedAt' | 'scheduleCoverage' | 'sourceVersions'
+    | 'attribution'
+    | 'generatedAt'
+    | 'scheduleCoverage'
+    | 'sourceVersions'
+    | 'supportedRegion'
   >
 > {
   const generatedAt = isIsoDate(manifest.generatedAt)
@@ -540,10 +555,19 @@ function readRequiredPackMetadata(
   const attribution =
     readStringArray(manifest.attribution) ??
     fictionalTestOnlyAttribution(manifest, lines);
-  if (!generatedAt || !scheduleCoverage || !sourceVersions || !attribution) {
+  const supportedRegion =
+    readSupportedRegion(manifest.supportedRegion) ??
+    fictionalTestOnlySupportedRegion(manifest);
+  if (
+    !generatedAt ||
+    !scheduleCoverage ||
+    !sourceVersions ||
+    !attribution ||
+    !supportedRegion
+  ) {
     throw new RegionPackError('manifest-schema');
   }
-  return { attribution, generatedAt, scheduleCoverage, sourceVersions };
+  return { attribution, generatedAt, scheduleCoverage, sourceVersions, supportedRegion };
 }
 
 function isScheduleCoverageNotYetValid(value: unknown): boolean {
@@ -557,6 +581,55 @@ function isScheduleCoverageNotYetValid(value: unknown): boolean {
 
   const now = Date.now();
   return now < Date.parse(coverage.validFrom);
+}
+
+function isScheduleCoverageExpired(
+  coverage: ActiveRegionPack['scheduleCoverage'] | undefined,
+): boolean {
+  return !!coverage && Date.now() > Date.parse(coverage.validUntil);
+}
+
+function assertActivatableScheduleCoverage(
+  coverage: ActiveRegionPack['scheduleCoverage'] | undefined,
+): void {
+  if (!coverage || isScheduleCoverageNotYetValid(coverage)) {
+    throw new RegionPackError('schedule-coverage');
+  }
+  if (isScheduleCoverageExpired(coverage)) {
+    throw new RegionPackError('schedule-coverage');
+  }
+}
+
+function readSupportedRegion(value: unknown): SupportedTransitRegion | undefined {
+  const record = readRecord(value);
+  const bounds = readRecord(record?.bounds);
+  const tileSize = Number(record?.tileSize);
+  if (
+    record &&
+    isNonEmptyString(record.label) &&
+    bounds &&
+    Number.isFinite(bounds.east) &&
+    Number.isFinite(bounds.north) &&
+    Number.isFinite(bounds.south) &&
+    Number.isFinite(bounds.west) &&
+    Number(bounds.east) > Number(bounds.west) &&
+    Number(bounds.south) > Number(bounds.north) &&
+    Number.isSafeInteger(tileSize) &&
+    tileSize > 0 &&
+    (Number(bounds.east) - Number(bounds.west)) % tileSize === 0 &&
+    (Number(bounds.south) - Number(bounds.north)) % tileSize === 0
+  ) {
+    return {
+      bounds: {
+        east: Number(bounds.east),
+        north: Number(bounds.north),
+        south: Number(bounds.south),
+        west: Number(bounds.west),
+      },
+      label: record.label,
+      tileSize,
+    };
+  }
 }
 
 function readSourceVersions(
@@ -624,6 +697,19 @@ function fictionalTestOnlyAttribution(
   return Array.from(
     new Set(lines.flatMap((line) => [`${line.operator}`, `${line.network}`])),
   );
+}
+
+function fictionalTestOnlySupportedRegion(
+  manifest: RegionPackManifest,
+): SupportedTransitRegion | undefined {
+  if (!isLegacySignedFictionalFixture(manifest)) {
+    return;
+  }
+  return {
+    bounds: { east: 100, north: 0, south: 100, west: 0 },
+    label: 'Fictional Northstar',
+    tileSize: 25,
+  };
 }
 
 function assertKnownLineIds(

@@ -11,7 +11,7 @@ export const transitCacheDbName = 'transitstay-persistent-transit-cache';
 export const transitCacheEntryStoreName = 'transit-artifacts';
 export const transitCacheMetaStoreName = 'cache-metadata';
 export const transitCacheMetaKey = 'clock';
-export const defaultTransitCacheQuotaBytes = 128 * 1024;
+export const defaultTransitCacheQuotaBytes = 20 * 1024;
 
 interface TransitCacheEntry {
   bytes: number;
@@ -50,33 +50,8 @@ export async function clearTransitCache(): Promise<TransitCacheStatus> {
   try {
     await runReadWrite(db, [transitCacheEntryStoreName, transitCacheMetaStoreName], (tx) => {
       tx.objectStore(transitCacheEntryStoreName).clear();
-      tx.objectStore(transitCacheMetaStoreName).put(
-        { ...defaultMeta(), quotaBytes: currentQuotaBytes },
-        transitCacheMetaKey,
-      );
+      tx.objectStore(transitCacheMetaStoreName).put(defaultMeta(), transitCacheMetaKey);
     });
-    return await readTransitCacheStatus();
-  } finally {
-    db.close();
-  }
-}
-
-let currentQuotaBytes = defaultTransitCacheQuotaBytes;
-
-export async function setTransitCacheQuotaForTest(
-  quotaBytes: number,
-): Promise<TransitCacheStatus> {
-  currentQuotaBytes = quotaBytes;
-  const db = await openTransitCacheDb();
-  try {
-    const meta = await readMeta(db);
-    await runReadWrite(db, [transitCacheEntryStoreName, transitCacheMetaStoreName], (tx) => {
-      tx.objectStore(transitCacheMetaStoreName).put(
-        { ...meta, quotaBytes },
-        transitCacheMetaKey,
-      );
-    });
-    await enforceQuota(db);
     return await readTransitCacheStatus();
   } finally {
     db.close();
@@ -271,14 +246,13 @@ function defaultMeta(): TransitCacheMeta {
     cacheBytes: 0,
     cursor: 0,
     keys: [],
-    quotaBytes: currentQuotaBytes,
+    quotaBytes: defaultTransitCacheQuotaBytes,
   };
 }
 
 function normalizeMeta(value: unknown): TransitCacheMeta {
   const record = readRecord(value);
-  const quotaBytes = readPositiveInteger(record?.quotaBytes) ?? currentQuotaBytes;
-  currentQuotaBytes = quotaBytes;
+  const quotaBytes = defaultTransitCacheQuotaBytes;
   const keys = Array.isArray(record?.keys)
     ? sortedClockKeys(record.keys.filter((key): key is string => typeof key === 'string'))
     : [];

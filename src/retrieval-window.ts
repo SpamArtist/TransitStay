@@ -51,6 +51,19 @@ export function clipLinesToRetrievalWindow(
   });
 }
 
+export function retrievalWindowClippingWorkerSource(): string {
+  return [
+    pointIsInRetrievalWindow,
+    clipLineToRetrievalWindow,
+    clipLinesToRetrievalWindow,
+    clipPolylineToRetrievalWindow,
+    clipSegmentToRetrievalWindow,
+    pushPoint,
+  ]
+    .map((fn) => fn.toString())
+    .join('\n');
+}
+
 function clipPolylineToRetrievalWindow(
   route: ReadonlyArray<Point>,
   retrievalWindow: TransitRetrievalWindow,
