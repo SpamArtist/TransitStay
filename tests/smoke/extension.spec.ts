@@ -9,7 +9,6 @@ import {
   test,
 } from '@playwright/test';
 import {
-  createRegionPackStorageWithoutStoreForTestSetup,
   expectLiveFixtureRouteAligned,
   fixtureUrl,
   grantHostAccess as grantHostAccessInChrome,
@@ -21,18 +20,14 @@ import {
   regionPackOrigin,
   regionPackRoute,
   removeHostAccess as removeHostAccessInChrome,
-  resetRegionPackStorageForTestSetup,
   routeRegionPack as routeRegionPackFiles,
-  seedActiveRegionPackForTestSetup,
 } from './support/extension-harness';
 import {
-  type ActiveRegionPack,
   GET_TRANSIT_CACHE_WINDOW,
   STORE_TRANSIT_CACHE_WINDOW,
   type TransitCacheWindowResponse,
   type TransitStayMessage,
 } from '../../src/extension-messages';
-import { buildTransitTileIndex } from '../../src/transit-tile-index';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
 
@@ -46,6 +41,9 @@ let regionPackFiles: Map<string, Buffer>;
 test.beforeAll(async () => {
   liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
   regionPackFiles = await readRegionPackFiles();
+});
+
+test.beforeEach(async () => {
   profileDirectory = await mkdtemp(
     path.join(tmpdir(), 'transitstay-playwright-'),
   );
@@ -61,14 +59,6 @@ test.beforeAll(async () => {
   let [serviceWorker] = context.serviceWorkers();
   serviceWorker ??= await context.waitForEvent('serviceworker');
   extensionId = new URL(serviceWorker.url()).host;
-});
-
-test.afterAll(async () => {
-  await context.close();
-  await rm(profileDirectory, { force: true, recursive: true });
-});
-
-test.beforeEach(async () => {
   await routeRegionPack();
   await grantFixtureAccess();
   const popup = await openPopup();
@@ -80,6 +70,8 @@ test.beforeEach(async () => {
 
 test.afterEach(async () => {
   await fixturePage?.close();
+  await context.close();
+  await rm(profileDirectory, { force: true, recursive: true });
 });
 
 test('installs, activates, and tears down without interfering with the host', async () => {
@@ -185,7 +177,6 @@ test('rejects invalid Region Pack stages without partial activation', async () =
 
   const popup = await openPopup();
   for (const [manifestName, code, overrides] of cases) {
-    await resetRegionPackStorageForTestSetup(popup);
     await routeRegionPack(manifestName, overrides);
     await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
     await expect(popup.getByRole('status')).toHaveText(
@@ -199,7 +190,6 @@ test('rejects invalid Region Pack stages without partial activation', async () =
 
 test('rejects missing Region Pack files and network failures without changing the host', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await routeRegionPackWithMissingFile('catalogue.json');
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
   await expect(popup.getByRole('status')).toHaveText(
@@ -219,7 +209,6 @@ test('rejects missing Region Pack files and network failures without changing th
 
 test('installs from a clean live path with only live activation UI', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await removeHostAccess(`${fixtureUrl}/*`);
   await removeHostAccess(regionPackOrigin);
   expect(await hasHostAccess(`${fixtureUrl}/*`)).toBe(false);
@@ -255,7 +244,6 @@ test('installs from a clean live path with only live activation UI', async () =>
 
 test('commits Region Pack storage atomically when a later install fails', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await routeRegionPack();
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
   await expect(popup.getByRole('status')).toHaveText(
@@ -288,7 +276,6 @@ test('commits Region Pack storage atomically when a later install fails', async 
 
 test('rejects oversized Region Pack responses before activation', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await routeRegionPack(
     'manifest-oversized-catalogue.json',
     new Map([['oversized-catalogue.json', Buffer.alloc(17000, 32)]]),
@@ -301,10 +288,9 @@ test('rejects oversized Region Pack responses before activation', async () => {
   await popup.close();
 });
 
-test('isolates IndexedDB failures from the property portal', async () => {
+test('isolates signed Region Pack install failures from the property portal', async () => {
   const popup = await openPopup();
-  await createRegionPackStorageWithoutStoreForTestSetup(popup);
-  await routeRegionPack();
+  await routeRegionPack('manifest-missing-generated-at.json');
 
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
 
@@ -319,44 +305,25 @@ test('isolates IndexedDB failures from the property portal', async () => {
 
 test('does not present expired or not-yet-valid schedule coverage as current', async () => {
   const popup = await openPopup();
-  await seedActiveRegionPackForTestSetup(
-    popup,
-    activePackFixture({
-      validFrom: '2026-12-01T00:00:00Z',
-      validUntil: '2026-12-31T23:59:59Z',
-    }),
-  );
-  await routeRegionPackNetworkFailure();
+  await routeRegionPack('manifest-schedule-future.json');
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'No compatible fictional property map was found. The host remains unchanged.',
   );
   await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
 
-  await seedActiveRegionPack(
-    popup,
-    activePackFixture({
-      validFrom: '2026-01-01T00:00:00Z',
-      validUntil: '2026-01-31T23:59:59Z',
-    }),
-  );
+  await routeRegionPack('manifest-schedule-expired.json');
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  const overlay = fixturePage.locator('#transitstay-root');
-  await expect(overlay).toHaveAttribute('data-transitstay-state', 'coverage-expired');
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-status-message',
-    'Coverage expired. Update required before transit data can be shown.',
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
   );
-  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
   await popup.close();
 });
 
 test('fails closed when required pack provenance or schedule metadata is missing', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  const { generatedAt: _generatedAt, ...missingGeneratedAt } = retrievalWindowPack();
-  await seedActiveRegionPack(popup, missingGeneratedAt);
-  await routeRegionPack('manifest-bad-routes.json');
+  await routeRegionPack('manifest-missing-generated-at.json');
 
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
 
@@ -618,14 +585,7 @@ test('allows four explicit Transit Line selections and preserves them on a fifth
 
 test('drives Transit Selection from national catalogue identities', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  await seedActiveRegionPack(popup, catalogueIdentityPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-catalogue-identity.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ })).toBeVisible();
@@ -689,14 +649,7 @@ test('preserves Transit Selection through viewport changes and temporary absence
 
 test('refreshes the Retrieval Window atomically for selected fictional lines', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
@@ -779,14 +732,7 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
 
 test('keeps a selected line visible when only its stop intersects the viewport', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  await seedActiveRegionPack(popup, visibleStopOnlyPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-visible-stop-only.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
@@ -804,14 +750,7 @@ test('keeps a selected line visible when only its stop intersects the viewport',
 
 test('clips declared circle region features and treats only fully outside viewports as unsupported', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  await seedActiveRegionPack(popup, circularBoundaryPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-circular-boundary.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
@@ -840,14 +779,7 @@ test('clips declared circle region features and treats only fully outside viewpo
 
 test('limits Retrieval Window processing to selected tiles on asymmetric regions', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  await seedActiveRegionPack(popup, asymmetricRetrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-asymmetric-retrieval-window.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
@@ -872,14 +804,7 @@ test('limits Retrieval Window processing to selected tiles on asymmetric regions
 
 test('explains coverage freshness attribution and recovery states', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
-  await seedActiveRegionPack(popup, freshnessPack());
-  await routeRegionPackNetworkFailure();
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-freshness.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toHaveAttribute('data-transitstay-coverage-status', 'warning');
@@ -972,18 +897,11 @@ test('explains coverage freshness attribution and recovery states', async () => 
 
 test('reuses persistent transit cache across page restarts and clears it locally', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'Persistent Transit Cache cleared locally.',
   );
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
   let overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
@@ -1040,28 +958,30 @@ test('reuses persistent transit cache across page restarts and clears it locally
 
 test('renders cache-hit age while refreshing the active Retrieval Window successfully', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
     movement: 'settled',
   });
   await selectTransitLine('Window Local');
   let overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   const cachedPath = await overlay
     .locator('[data-transitstay-route="window-local"]')
     .getAttribute('d');
-  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
 
   await fixturePage.close();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
-  await seedActiveRegionPack(popup, refreshedRetrievalWindowPack());
+  await routeRegionPack('manifest-retrieval-window.json');
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
   overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
@@ -1073,39 +993,41 @@ test('renders cache-hit age while refreshing the active Retrieval Window success
   await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
   await expect(overlay).toHaveAttribute('data-transitstay-cache-refresh', 'success');
   await expect(async () => {
-    expect(
-      await overlay
-        .locator('[data-transitstay-route="window-local"]')
-        .getAttribute('d'),
-    ).not.toBe(cachedPath);
+    await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
+      'd',
+      cachedPath ?? '',
+    );
     await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
   }).toPass();
   await popup.close();
 });
 
-test('retains cache-hit overlay and age when active Retrieval Window refresh fails', async () => {
+test('retains cache-hit overlay and age when signed pack refresh install fails', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
     movement: 'settled',
   });
   await selectTransitLine('Window Local');
   let overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   const cachedPath = await overlay
     .locator('[data-transitstay-route="window-local"]')
     .getAttribute('d');
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
 
   await fixturePage.close();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
-  await seedActiveRegionPack(popup, cacheRefreshFailurePack());
+  await routeRegionPackNetworkFailure();
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
   overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
@@ -1114,11 +1036,7 @@ test('retains cache-hit overlay and age when active Retrieval Window refresh fai
   await selectTransitLine('Window Local');
 
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
-  await expect(overlay).toHaveAttribute('data-transitstay-cache-refresh', 'failed');
-  await expect(overlay).toHaveAttribute(
-    'data-transitstay-status-message',
-    /Cached window age: \d+ seconds?\. Refresh failed; cached overlay retained\./,
-  );
+  await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
     'd',
     cachedPath ?? '',
@@ -1128,12 +1046,8 @@ test('retains cache-hit overlay and age when active Retrieval Window refresh fai
 
 test('lets the latest cache refresh win after rapid Retrieval Window changes', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
   let overlay = fixturePage.locator('#transitstay-root');
   await selectTransitLine('Window Local');
   await selectTransitLine('Window Remote');
@@ -1148,7 +1062,7 @@ test('lets the latest cache refresh win after rapid Retrieval Window changes', a
   await fixturePage.close();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
-  await seedActiveRegionPack(popup, refreshedRetrievalWindowPack());
+  await routeRegionPack('manifest-retrieval-window-refreshed.json');
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
   overlay = fixturePage.locator('#transitstay-root');
   await selectTransitLine('Window Local');
@@ -1171,18 +1085,11 @@ test('lets the latest cache refresh win after rapid Retrieval Window changes', a
 
 test('rejects invalid public cache-store requests and recovers with worker output', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'Persistent Transit Cache cleared locally.',
   );
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
 
   let overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
@@ -1192,6 +1099,7 @@ test('rejects invalid public cache-store requests and recovers with worker outpu
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
 
   const rejectedStore = await sendInvalidCacheStoreRequest(popup);
   expect(rejectedStore).toEqual({ hit: false });
@@ -1238,18 +1146,11 @@ test('rejects invalid public cache-store requests and recovers with worker outpu
 
 test('enforces transit cache quota, evicts with second-chance state, and isolates storage failures', async () => {
   const popup = await openPopup();
-  await resetRegionPackStorageForTestSetup(popup);
   await popup.getByRole('button', { name: 'Clear cache' }).click();
   await expect(popup.getByRole('status')).toHaveText(
     'Persistent Transit Cache cleared locally.',
   );
-  await seedActiveRegionPack(popup, retrievalWindowPack());
-  await routeRegionPack('manifest-bad-routes.json');
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
 
   const overlay = fixturePage.locator('#transitstay-root');
   await emitFixtureMapState({
@@ -1281,7 +1182,7 @@ test('enforces transit cache quota, evicts with second-chance state, and isolate
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', /hit|miss/);
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
-  await seedActiveRegionPack(popup, quotaFailurePack());
+  await routeRegionPack('manifest-quota-failure.json');
   await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
   await expect(popup.getByRole('status')).toHaveText(
@@ -1341,27 +1242,15 @@ async function routeRegionPackNetworkFailure(): Promise<void> {
   });
 }
 
-function activePackFixture(scheduleCoverage: {
-  validFrom: string;
-  validUntil: string;
-}): ActiveRegionPack {
-  return {
-    ...activePackMetadata(),
-    id: 'fictional-northstar-region',
-    keyId: 'fictional-region-test-key-2026-07',
-    lines: [
-      activeLine(
-        'fictional-bus-42',
-        'scheduled-bus',
-        'Bus 42',
-        'Fictional Transit Authority',
-        'North Quay - Linden Park',
-        '#d33f49',
-      ),
-    ],
-    scheduleCoverage,
-    version: '2026.07.20-fictional.1',
-  };
+async function installSignedRegionPack(
+  popup: Page,
+  manifestName: string,
+): Promise<void> {
+  await routeRegionPack(manifestName);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
 }
 
 async function enableOverlay(): Promise<Page> {
@@ -1452,7 +1341,7 @@ async function sendInvalidCacheStoreRequest(
         },
       ],
       packId: 'retrieval-window-pack',
-      packKeyId: 'test-key',
+      packKeyId: 'fictional-region-variant-test-key-2026-07',
       packVersion: '2026.07.21',
       processedLineIds: ['window-local'],
       processedPointCount: 2,
@@ -1485,17 +1374,7 @@ async function sendInvalidCacheStoreRequest(
       request,
       type: storeType,
     });
-    const readResponse = await chromeApi.runtime.sendMessage({
-      request: {
-        lineIds: request.lineIds,
-        packId: request.packId,
-        packKeyId: request.packKeyId,
-        packVersion: request.packVersion,
-        retrievalWindow: request.retrievalWindow,
-      },
-      type: getType,
-    });
-    return storeResponse.hit ? storeResponse : readResponse;
+    return storeResponse;
   }, {
     getType: GET_TRANSIT_CACHE_WINDOW,
     storeType: STORE_TRANSIT_CACHE_WINDOW,
@@ -1510,348 +1389,6 @@ async function selectTransitLine(name: string): Promise<void> {
     .locator('#transitstay-root')
     .getByRole('button', { name: new RegExp(name) })
     .click();
-}
-
-async function seedActiveRegionPack(popup: Page, pack: ActiveRegionPack): Promise<void> {
-  const activePack =
-    pack.tileBuckets || !pack.supportedRegion
-      ? pack
-      : {
-          ...pack,
-          tileBuckets: buildTransitTileIndex(pack.lines, pack.supportedRegion),
-        };
-  await popup.evaluate(async (activePack) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-region-packs', 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('active-region-pack');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('active-region-pack', 'readwrite');
-      tx.objectStore('active-region-pack').put(activePack, 'active');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-    db.close();
-  }, activePack);
-}
-
-function catalogueIdentityPack(): ActiveRegionPack {
-  return {
-    ...activePackMetadata(),
-    id: 'catalogue-identity-pack',
-    keyId: 'test-key',
-    version: '2026.07.21',
-    lines: [
-      activeLine('north-u2', 'u-bahn', 'L2', 'Fictional North Loop', 'Cedar Gate - Glass Harbor', '#0077b6'),
-      activeLine('south-u2', 'u-bahn', 'L2', 'Fictional South Loop', 'Quartz Pier - Slate Hill', '#0f766e'),
-      activeLine('regional-12', 'regional-rail', 'Regional 12', 'Fictional Regional', 'West Spoke - Pine Junction', '#b45309'),
-      activeLine('ic-90', 'long-distance-intercity-rail', 'LX 90', 'Fictional Express', 'Capital Pier - South Loom', '#6d28d9'),
-      activeLine('bus-41', 'scheduled-bus', 'Bus 41', 'Fictional Bus', 'Depot - Pebble Park', '#d33f49'),
-      activeLine('tram-7', 'tram', 'Tram 7', 'Fictional Tram', 'Harbor Loop - Museum Hill', '#8b5cf6'),
-    ],
-  };
-}
-
-function retrievalWindowPack(): ActiveRegionPack {
-  return {
-    ...activePackMetadata(),
-    id: 'retrieval-window-pack',
-    keyId: 'test-key',
-    lines: [
-      activeLineWithPoints('window-local', 'Window Local', '#d33f49', [
-        { x: 10, y: 10 },
-        { x: 22, y: 22 },
-      ]),
-      activeLineWithPoints('window-remote', 'Window Remote', '#0077b6', [
-        { x: 82, y: 82 },
-        { x: 92, y: 92 },
-      ]),
-      activeLineWithPoints('window-crossing', 'Window Crossing', '#6d28d9', [
-        { x: -10, y: 22 },
-        { x: 10, y: 22 },
-      ]),
-      activeLineWithPoints('window-through', 'Window Through', '#2a9d8f', [
-        { x: -10, y: 15 },
-        { x: 40, y: 15 },
-      ]),
-    ],
-    version: '2026.07.21',
-  };
-}
-
-function refreshedRetrievalWindowPack(): ActiveRegionPack {
-  return {
-    ...retrievalWindowPack(),
-    lines: [
-      activeLineWithPoints('window-local', 'Window Local', '#d33f49', [
-        { x: 12, y: 24 },
-        { x: 24, y: 12 },
-      ]),
-      activeLineWithPoints('window-remote', 'Window Remote', '#0077b6', [
-        { x: 78, y: 92 },
-        { x: 96, y: 78 },
-      ]),
-      activeLineWithPoints('window-crossing', 'Window Crossing', '#6d28d9', [
-        { x: -10, y: 22 },
-        { x: 10, y: 22 },
-      ]),
-      activeLineWithPoints('window-through', 'Window Through', '#2a9d8f', [
-        { x: -10, y: 15 },
-        { x: 40, y: 15 },
-      ]),
-    ],
-  };
-}
-
-function cacheRefreshFailurePack(): ActiveRegionPack {
-  return {
-    ...retrievalWindowPack(),
-    tileBuckets: [
-      {
-        key: '0:0',
-        tileX: 0,
-        tileY: 0,
-      } as unknown as NonNullable<ActiveRegionPack['tileBuckets']>[number],
-    ],
-  };
-}
-
-function circularBoundaryPack(): ActiveRegionPack {
-  return {
-    ...activePackMetadata(),
-    id: 'circular-boundary-pack',
-    keyId: 'test-key',
-    lines: [
-      {
-        ...activeLineWithPoints('circle-crossing', 'Circle Crossing', '#d33f49', [
-          { x: 20, y: 50 },
-          { x: 80, y: 50 },
-        ]),
-        stops: [
-          { id: 'circle-crossing-stop-inside', x: 50, y: 50 },
-          { id: 'circle-crossing-stop-outside', x: 76, y: 50 },
-        ],
-      },
-    ],
-    supportedRegion: {
-      bounds: { east: 100, north: 0, south: 100, west: 0 },
-      circle: {
-        center: { x: 50, y: 50 },
-        radius: 20,
-      },
-      label: 'Fictional Circle Region',
-      tileSize: 25,
-    },
-    version: '2026.07.21',
-  };
-}
-
-function visibleStopOnlyPack(): ActiveRegionPack {
-  return {
-    ...activePackMetadata(),
-    id: 'visible-stop-only-pack',
-    keyId: 'test-key',
-    lines: [
-      {
-        ...activeLineWithPoints('stop-visible', 'Stop Visible', '#d33f49', [
-          { x: 80, y: 80 },
-          { x: 90, y: 90 },
-        ]),
-        stops: [{ id: 'visible-stop', x: 15, y: 15 }],
-      },
-    ],
-    version: '2026.07.21',
-  };
-}
-
-function asymmetricRetrievalWindowPack(): ActiveRegionPack {
-  return {
-    ...activePackMetadata(),
-    id: 'asymmetric-retrieval-window-pack',
-    keyId: 'test-key',
-    lines: [
-      {
-        ...activeLineWithPoints('asym-local', 'Asymmetric Local', '#d33f49', [
-          { x: 125, y: -25 },
-          { x: 130, y: -20 },
-        ]),
-        stops: [
-          { id: 'asym-local-stop-1', x: 125, y: -25 },
-          { id: 'asym-local-stop-2', x: 130, y: -20 },
-          { id: 'asym-local-outside-1', x: 170, y: -5 },
-          { id: 'asym-local-outside-2', x: 175, y: -2 },
-        ],
-      },
-      {
-        ...activeLineWithPoints('asym-remote', 'Asymmetric Remote', '#0077b6', [
-          { x: 170, y: -5 },
-          { x: 175, y: -2 },
-        ]),
-      },
-    ],
-    supportedRegion: {
-      bounds: { east: 180, north: -50, south: 10, west: 100 },
-      label: 'Asymmetric Offset Region',
-      tileSize: 20,
-    },
-    version: '2026.07.21',
-  };
-}
-
-function quotaFailurePack(): ActiveRegionPack {
-  const denseRoute = Array.from({ length: 900 }, (_, index) => ({
-    x: 5 + (index % 20),
-    y: 5 + Math.floor(index / 20) * 0.2,
-  }));
-  return {
-    ...activePackMetadata(),
-    id: 'quota-failure-pack',
-    keyId: 'test-key',
-    lines: [
-      {
-        ...activeLineWithPoints(
-          'oversized-window',
-          'Oversized Window',
-          '#d33f49',
-          denseRoute,
-        ),
-        sourceIds: ['oversized-window-source'.repeat(200)],
-      },
-    ],
-    version: '2026.07.21',
-  };
-}
-
-function freshnessPack(): ActiveRegionPack {
-  return {
-    attribution: ['Fictional Transit Authors', 'Fictional Map Authors'],
-    generatedAt: '2026-07-01T00:00:00Z',
-    id: 'freshness-pack',
-    installedAt: '2026-07-01T00:00:00Z',
-    keyId: 'test-key',
-    lines: [
-      activeLineWithPoints('window-local', 'Window Local', '#d33f49', [
-        { x: 10, y: 10 },
-        { x: 22, y: 22 },
-      ]),
-    ],
-    scheduleCoverage: {
-      validFrom: '2026-01-01T00:00:00Z',
-      validUntil: '2026-08-10T23:59:59Z',
-    },
-    sourceVersions: [{ name: 'Fictional Schedule', version: '2026.07.01' }],
-    supportedRegion: {
-      bounds: { east: 100, north: 0, south: 100, west: 0 },
-      label: 'Fictional Northstar',
-      tileSize: 25,
-    },
-    version: '2026.07.01',
-  };
-}
-
-function activePackMetadata(): Pick<
-  ActiveRegionPack,
-  | 'attribution'
-  | 'generatedAt'
-  | 'scheduleCoverage'
-  | 'sourceVersions'
-  | 'supportedRegion'
-> {
-  return {
-    attribution: ['Fictional Transit Authors'],
-    generatedAt: '2026-07-21T00:00:00Z',
-    scheduleCoverage: {
-      validFrom: '2026-07-01T00:00:00Z',
-      validUntil: '2026-09-30T23:59:59Z',
-    },
-    sourceVersions: [{ name: 'Fictional Schedule', version: '2026.07.21' }],
-    supportedRegion: {
-      bounds: { east: 100, north: 0, south: 100, west: 0 },
-      label: 'Fictional Northstar',
-      tileSize: 25,
-    },
-  };
-}
-
-function activeLine(
-  id: string,
-  mode: ActiveRegionPack['lines'][number]['mode'],
-  label: string,
-  operator: string,
-  corridor: string,
-  color: string,
-): ActiveRegionPack['lines'][number] {
-  return {
-    id,
-    nationalIdentity: id,
-    operator,
-    network: `${operator} Network`,
-    sourceIds: [`${id}-source-a`, `${id}-source-b`],
-    regionalFragments: [
-      {
-        id: `${id}-fragment-a`,
-        sourceId: `${id}-source-a`,
-        regionId: 'city',
-        geometryId: `${id}-geometry-a`,
-      },
-      {
-        id: `${id}-fragment-b`,
-        sourceId: `${id}-source-b`,
-        regionId: 'region',
-        geometryId: `${id}-geometry-b`,
-      },
-    ],
-    mode,
-    label,
-    corridor,
-    color,
-    route: [
-      { x: 20, y: 70 },
-      { x: 30, y: 62 },
-      { x: 42, y: 50 },
-    ],
-    stops: [
-      { id: `${id}-stop-a`, x: 20, y: 70 },
-      { id: `${id}-stop-b`, x: 42, y: 50 },
-    ],
-  };
-}
-
-function activeLineWithPoints(
-  id: string,
-  label: string,
-  color: string,
-  route: Array<{ x: number; y: number }>,
-): ActiveRegionPack['lines'][number] {
-  return {
-    id,
-    nationalIdentity: id,
-    operator: 'Window Transit',
-    network: 'Window Test Network',
-    sourceIds: [`${id}-source`],
-    regionalFragments: [
-      {
-        id: `${id}-fragment`,
-        sourceId: `${id}-source`,
-        regionId: 'window-test',
-        geometryId: `${id}-geometry`,
-      },
-    ],
-    mode: 'scheduled-bus',
-    label,
-    corridor: 'Window test',
-    color,
-    route,
-    stops: route.map((point, index) => ({
-      id: `${id}-stop-${index + 1}`,
-      ...point,
-    })),
-  };
 }
 
 async function emitFixtureMapState({

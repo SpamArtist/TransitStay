@@ -108,6 +108,16 @@ const publicKeys: Record<string, JsonWebKey> = {
     x: 'nHerHkztokInJnzjZmJn2oM0Eb6khthyOi8OZBS9Nl4',
     y: 'bo6Cp0urTQO5PmNTfnYPQJaaZySacky1TRu4n-oFsxU',
   },
+  // Offline test-fixture rotation key. Its private material is used only to
+  // generate static wholly-fictional fixtures and is not committed or shipped.
+  'fictional-region-variant-test-key-2026-07': {
+    crv: 'P-256',
+    ext: true,
+    key_ops: ['verify'],
+    kty: 'EC',
+    x: 'WEMcFuaTF8SQfs0NTU1d8GQEZq2p-sZyCVowy1SAowM',
+    y: '32C6FDnsZI_5n0bJVvmprZBQKPOdZkM5tRYZ3NxLr3w',
+  },
 };
 
 export class RegionPackError extends Error {
@@ -367,11 +377,12 @@ function buildActivePack(
   routeFeatures: TileFeature[],
   stopFeatures: TileFeature[],
 ): ActiveRegionPack {
+  const metadata = readRequiredPackMetadata(manifest, catalogue.lines);
   const routesByLine = new Map<string, Array<{ x: number; y: number }>>();
   for (const feature of routeFeatures) {
     routesByLine.set(feature.lineId, [
       ...(routesByLine.get(feature.lineId) ?? []),
-      ...feature.geometry,
+      ...mapGeometryToSupportedRegion(feature.geometry, metadata.supportedRegion),
     ]);
   }
   const stopsByLine = new Map<string, Array<{ id: string; x: number; y: number }>>();
@@ -383,8 +394,15 @@ function buildActivePack(
     if (!point) {
       throw new RegionPackError('tile-schema');
     }
+    const [mappedPoint] = mapGeometryToSupportedRegion(
+      [point],
+      metadata.supportedRegion,
+    );
+    if (!mappedPoint) {
+      throw new RegionPackError('tile-schema');
+    }
     const stops = stopsByLine.get(feature.lineId) ?? [];
-    stops.push({ id: feature.stopId, ...point });
+    stops.push({ id: feature.stopId, ...mappedPoint });
     stopsByLine.set(feature.lineId, stops);
   }
 
@@ -401,7 +419,6 @@ function buildActivePack(
     return { ...line, route, stops };
   });
 
-  const metadata = readRequiredPackMetadata(manifest, catalogue.lines);
   return {
     attribution: metadata.attribution,
     generatedAt: metadata.generatedAt,
@@ -415,6 +432,18 @@ function buildActivePack(
     supportedRegion: metadata.supportedRegion,
     tileBuckets: buildTransitTileIndex(lines, metadata.supportedRegion),
   };
+}
+
+function mapGeometryToSupportedRegion(
+  geometry: Array<{ x: number; y: number }>,
+  region: SupportedTransitRegion,
+): Array<{ x: number; y: number }> {
+  const width = region.bounds.east - region.bounds.west;
+  const height = region.bounds.south - region.bounds.north;
+  return geometry.map((point) => ({
+    x: round(region.bounds.west + (point.x / 100) * width),
+    y: round(region.bounds.north + (point.y / 100) * height),
+  }));
 }
 
 function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefined {

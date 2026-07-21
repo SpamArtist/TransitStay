@@ -57,6 +57,50 @@ const defaultRegionPackFiles = [
   'bad-stops-duplicate-stop.mvt',
   'bad-stops-unknown-line.mvt',
   'stops.mvt',
+  'manifest-asymmetric-retrieval-window.json',
+  'manifest-catalogue-identity.json',
+  'manifest-circular-boundary.json',
+  'manifest-freshness.json',
+  'manifest-missing-generated-at.json',
+  'manifest-quota-failure.json',
+  'manifest-retrieval-window-refreshed.json',
+  'manifest-retrieval-window.json',
+  'manifest-schedule-expired.json',
+  'manifest-schedule-future.json',
+  'manifest-visible-stop-only.json',
+  'catalogue-asymmetric-retrieval-window.json',
+  'catalogue-catalogue-identity.json',
+  'catalogue-circular-boundary.json',
+  'catalogue-freshness.json',
+  'catalogue-missing-generated-at.json',
+  'catalogue-quota-failure.json',
+  'catalogue-retrieval-window-refreshed.json',
+  'catalogue-retrieval-window.json',
+  'catalogue-schedule-expired.json',
+  'catalogue-schedule-future.json',
+  'catalogue-visible-stop-only.json',
+  'routes-asymmetric-retrieval-window.mvt',
+  'routes-catalogue-identity.mvt',
+  'routes-circular-boundary.mvt',
+  'routes-freshness.mvt',
+  'routes-missing-generated-at.mvt',
+  'routes-quota-failure.mvt',
+  'routes-retrieval-window-refreshed.mvt',
+  'routes-retrieval-window.mvt',
+  'routes-schedule-expired.mvt',
+  'routes-schedule-future.mvt',
+  'routes-visible-stop-only.mvt',
+  'stops-asymmetric-retrieval-window.mvt',
+  'stops-catalogue-identity.mvt',
+  'stops-circular-boundary.mvt',
+  'stops-freshness.mvt',
+  'stops-missing-generated-at.mvt',
+  'stops-quota-failure.mvt',
+  'stops-retrieval-window-refreshed.mvt',
+  'stops-retrieval-window.mvt',
+  'stops-schedule-expired.mvt',
+  'stops-schedule-future.mvt',
+  'stops-visible-stop-only.mvt',
 ];
 
 export async function openPopup(
@@ -311,84 +355,6 @@ export async function hasHostAccess(
   );
   await extensionsPage.close();
   return hasAccess;
-}
-
-export async function resetRegionPackStorageForTestSetup(
-  popup: Page,
-): Promise<void> {
-  await popup.evaluate(async () => {
-    await new Promise<void>((resolve, reject) => {
-      const deleteRequest = indexedDB.deleteDatabase('transitstay-region-packs');
-      deleteRequest.onsuccess = () => resolve();
-      deleteRequest.onblocked = () => resolve();
-      deleteRequest.onerror = () => reject(deleteRequest.error);
-    });
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-region-packs', 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('active-region-pack');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('active-region-pack', 'readwrite');
-      tx.objectStore('active-region-pack').delete('active');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-    db.close();
-  });
-}
-
-export async function createRegionPackStorageWithoutStoreForTestSetup(
-  popup: Page,
-): Promise<void> {
-  await popup.evaluate(async () => {
-    await new Promise<void>((resolve, reject) => {
-      const deleteRequest = indexedDB.deleteDatabase('transitstay-region-packs');
-      deleteRequest.onsuccess = () => resolve();
-      deleteRequest.onblocked = () => resolve();
-      deleteRequest.onerror = () => reject(deleteRequest.error);
-    });
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-region-packs', 1);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    db.close();
-  });
-}
-
-export async function seedActiveRegionPackForTestSetup(
-  popup: Page,
-  pack: unknown,
-): Promise<void> {
-  await popup.evaluate(async (candidatePack) => {
-    await new Promise<void>((resolve, reject) => {
-      const deleteRequest = indexedDB.deleteDatabase('transitstay-region-packs');
-      deleteRequest.onsuccess = () => resolve();
-      deleteRequest.onblocked = () => resolve();
-      deleteRequest.onerror = () => reject(deleteRequest.error);
-    });
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-region-packs', 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('active-region-pack');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('active-region-pack', 'readwrite');
-      tx.objectStore('active-region-pack').put(candidatePack, 'active');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-    db.close();
-  }, pack);
 }
 
 export async function expectLiveFixtureRouteAligned(
