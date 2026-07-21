@@ -1,12 +1,16 @@
 import {
   DEACTIVATE_TRANSIT_OVERLAY,
   GET_ACTIVE_REGION_PACK,
+  GET_TRANSIT_CACHE_WINDOW,
   GET_TRANSIT_OVERLAY_STATUS,
   IMMOBILIENSCOUT24_ORIGIN,
   isTransitStayMessage,
   type ActiveRegionPack,
   type ActiveTransitLine,
+  type TransitCacheWindowResponse,
   type TransitMode,
+  type TransitRetrievalWindow,
+  type TransitStayMessage,
 } from '../src/extension-messages';
 
 const rootId = 'transitstay-root';
@@ -62,7 +66,7 @@ interface ProjectedPoint {
   y: number;
 }
 
-interface RetrievalWindow {
+interface RetrievalWindow extends TransitRetrievalWindow {
   east: number;
   north: number;
   south: number;
@@ -856,6 +860,11 @@ async function decodeSelectedTransitLines(
   selectedLines: ActiveTransitLine[],
   retrievalWindow: RetrievalWindow,
 ): Promise<ActiveTransitLine[] & { usedWorker: boolean }> {
+  const cachedLines = await readCachedTransitWindow(selectedLines, retrievalWindow);
+  if (cachedLines) {
+    return Object.assign(cachedLines.lines, { usedWorker: true });
+  }
+
   const decodeDelayMs = readDecodeDelay();
   try {
     return await decodeSelectedTransitLinesInWorker(
@@ -874,6 +883,47 @@ async function decodeSelectedTransitLines(
       }, decodeDelayMs);
     });
     return Object.assign(decodedLines, { usedWorker: false });
+  }
+}
+
+async function readCachedTransitWindow(
+  selectedLines: ActiveTransitLine[],
+  retrievalWindow: RetrievalWindow,
+): Promise<TransitCacheWindowResponse | undefined> {
+  if (typeof readInjectedDecodeDelay() === 'number') {
+    return;
+  }
+  const firstLine = selectedLines[0];
+  if (!firstLine) {
+    return { hit: true, lines: [] };
+  }
+  const root = document.getElementById(rootId);
+  const packId = root?.dataset.transitstayPackId;
+  const packVersion = root?.dataset.transitstayPackVersion;
+  const packKeyId = root?.dataset.transitstayPackKeyId;
+  if (!packId || !packVersion || !packKeyId) {
+    return;
+  }
+
+  try {
+    const response = await browser.runtime.sendMessage<
+      Extract<TransitStayMessage, { type: typeof GET_TRANSIT_CACHE_WINDOW }>,
+      TransitCacheWindowResponse
+    >({
+      request: {
+        lineIds: selectedLines.map((line) => line.id),
+        packId,
+        packKeyId,
+        packVersion,
+        retrievalWindow,
+      },
+      type: GET_TRANSIT_CACHE_WINDOW,
+    });
+    root.dataset.transitstayCacheResult = response.hit ? 'hit' : 'miss';
+    return response;
+  } catch {
+    root.dataset.transitstayCacheResult = 'failed';
+    return;
   }
 }
 
@@ -916,10 +966,18 @@ async function decodeSelectedTransitLinesInWorker(
 }
 
 function readDecodeDelay(): number {
-  const delay = (
+  const delay = readInjectedDecodeDelay();
+  return typeof delay === 'number' ? delay : 16;
+}
+
+function readInjectedDecodeDelay(): unknown {
+  const attributeDelay = document.documentElement.dataset.transitstayDecodeDelayMs;
+  if (attributeDelay !== undefined) {
+    return Number(attributeDelay);
+  }
+  return (
     window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: unknown }
   ).__transitstayDecodeDelayMs;
-  return typeof delay === 'number' ? delay : 16;
 }
 
 function lineHasPointInRetrievalWindow(

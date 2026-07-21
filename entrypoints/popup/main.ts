@@ -3,8 +3,11 @@ import {
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_FIXTURE_ORIGIN,
   FICTIONAL_REGION_PACK_ORIGIN,
+  GET_TRANSIT_CACHE_STATUS,
   IMMOBILIENSCOUT24_ORIGIN,
+  CLEAR_TRANSIT_CACHE,
   type ActivationResult,
+  type TransitCacheStatus,
   type TransitStayMessage,
   type TransitStayTarget,
 } from '../../src/extension-messages';
@@ -13,14 +16,21 @@ const enableButton = getButton('enable');
 const disableButton = getButton('disable');
 const enableLiveButton = getButton('enable-live');
 const disableLiveButton = getButton('disable-live');
+const clearCacheButton = getButton('clear-cache');
 const status = document.querySelector<HTMLElement>('[role="status"]');
+const cacheSize = document.querySelector<HTMLElement>('[data-cache-size]');
 
-if (!status) {
+if (!status || !cacheSize) {
   throw new Error('TransitStay popup status is missing');
 }
 
 const statusElement = status;
+const cacheSizeElement = cacheSize;
 document.body.dataset.transitstayPopupReady = 'true';
+void refreshCacheStatus();
+window.setInterval(() => {
+  void refreshCacheStatus();
+}, 500);
 
 enableButton.addEventListener('click', async () => {
   await enableTarget({
@@ -64,6 +74,22 @@ disableLiveButton.addEventListener('click', async () => {
   });
 });
 
+clearCacheButton.addEventListener('click', async () => {
+  setBusy(true);
+  try {
+    const cacheStatus = await browser.runtime.sendMessage<
+      TransitStayMessage,
+      TransitCacheStatus
+    >({ type: CLEAR_TRANSIT_CACHE });
+    cacheSizeElement.textContent = formatBytes(cacheStatus.sizeBytes);
+    statusElement.textContent = 'Persistent Transit Cache cleared locally.';
+  } catch {
+    statusElement.textContent = 'Persistent Transit Cache could not be cleared.';
+  } finally {
+    setBusy(false);
+  }
+});
+
 async function enableTarget({
   deniedText,
   emptyText,
@@ -99,6 +125,7 @@ async function enableTarget({
     }
 
     setActivationSuccess(result, successNoun);
+    await refreshCacheStatus();
   } catch {
     statusElement.textContent =
       target === 'fixture'
@@ -183,9 +210,29 @@ function getButton(action: string): HTMLButtonElement {
   return button;
 }
 
+async function refreshCacheStatus(): Promise<void> {
+  try {
+    const cacheStatus = await browser.runtime.sendMessage<
+      TransitStayMessage,
+      TransitCacheStatus
+    >({ type: GET_TRANSIT_CACHE_STATUS });
+    cacheSizeElement.textContent = formatBytes(cacheStatus.sizeBytes);
+  } catch {
+    cacheSizeElement.textContent = 'Unavailable';
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  return `${Math.round((bytes / 1024) * 10) / 10} KB`;
+}
+
 function setBusy(busy: boolean): void {
   enableButton.disabled = busy;
   disableButton.disabled = busy;
   enableLiveButton.disabled = busy;
   disableLiveButton.disabled = busy;
+  clearCacheButton.disabled = busy;
 }
