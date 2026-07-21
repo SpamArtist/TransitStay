@@ -705,6 +705,8 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
   await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-local');
   await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-worker-state', 'ready');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toHaveCount(0);
   await selectTransitLine('Window Crossing');
