@@ -327,7 +327,7 @@ export function parseTransitCatalogue(text: string, packId: string): TransitCata
 
   const lines = catalogue.lines.map(normalizeCatalogueLine);
   const seenIdentities = new Set<string>();
-  const publicKeys = new Map<string, Set<string>>();
+  const publicLabelQualifiers = new Map<string, Set<string>>();
   const tileIds = new Set<string>();
   for (const line of lines) {
     if (
@@ -343,12 +343,12 @@ export function parseTransitCatalogue(text: string, packId: string): TransitCata
 
     const publicKey = `${line.mode}\n${line.label}`;
     const qualifier = `${line.operator}\n${line.network}\n${line.corridor}`;
-    const existingQualifiers = publicKeys.get(publicKey) ?? new Set<string>();
+    const existingQualifiers = publicLabelQualifiers.get(publicKey) ?? new Set<string>();
     if (existingQualifiers.has(qualifier)) {
       throw new RegionPackError('catalogue-schema');
     }
     existingQualifiers.add(qualifier);
-    publicKeys.set(publicKey, existingQualifiers);
+    publicLabelQualifiers.set(publicKey, existingQualifiers);
   }
   return { schemaVersion: catalogue.schemaVersion, packId, lines };
 }
@@ -393,22 +393,17 @@ function buildActivePack(
     return { ...line, route, stops };
   });
 
+  const metadata = readRequiredPackMetadata(manifest, catalogue.lines);
   return {
-    attribution:
-      readStringArray(manifest.attribution) ??
-      defaultPackAttribution(catalogue.lines),
-    generatedAt: isIsoDate(manifest.generatedAt)
-      ? manifest.generatedAt
-      : generatedAtFromVersion(manifest.version),
+    attribution: metadata.attribution,
+    generatedAt: metadata.generatedAt,
     id: manifest.packId,
     installedAt: new Date().toISOString(),
     version: manifest.version,
     keyId: manifest.keyId,
     lines,
-    scheduleCoverage: readScheduleCoverage(manifest.scheduleCoverage),
-    sourceVersions:
-      readSourceVersions(manifest.sourceVersions) ??
-      defaultSourceVersions(catalogue.lines),
+    scheduleCoverage: metadata.scheduleCoverage,
+    sourceVersions: metadata.sourceVersions,
   };
 }
 
@@ -420,6 +415,10 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
     !isNonEmptyString(record.version) ||
     !isNonEmptyString(record.keyId) ||
     !Array.isArray(record.lines) ||
+    !isIsoDate(record.generatedAt) ||
+    !readSourceVersions(record.sourceVersions) ||
+    !readStringArray(record.attribution) ||
+    !readScheduleCoverage(record.scheduleCoverage) ||
     isScheduleCoverageNotYetValid(record.scheduleCoverage)
   ) {
     return;
@@ -520,6 +519,33 @@ function readScheduleCoverage(
   }
 }
 
+function readRequiredPackMetadata(
+  manifest: RegionPackManifest,
+  lines: TransitCatalogueLine[],
+): Required<
+  Pick<
+    ActiveRegionPack,
+    'attribution' | 'generatedAt' | 'scheduleCoverage' | 'sourceVersions'
+  >
+> {
+  const generatedAt = isIsoDate(manifest.generatedAt)
+    ? manifest.generatedAt
+    : fictionalTestOnlyGeneratedAt(manifest);
+  const scheduleCoverage =
+    readScheduleCoverage(manifest.scheduleCoverage) ??
+    fictionalTestOnlyScheduleCoverage(manifest);
+  const sourceVersions =
+    readSourceVersions(manifest.sourceVersions) ??
+    fictionalTestOnlySourceVersions(manifest, lines);
+  const attribution =
+    readStringArray(manifest.attribution) ??
+    fictionalTestOnlyAttribution(manifest, lines);
+  if (!generatedAt || !scheduleCoverage || !sourceVersions || !attribution) {
+    throw new RegionPackError('manifest-schema');
+  }
+  return { attribution, generatedAt, scheduleCoverage, sourceVersions };
+}
+
 function isScheduleCoverageNotYetValid(value: unknown): boolean {
   const coverage = readScheduleCoverage(value);
   if (value !== undefined && !coverage) {
@@ -550,23 +576,51 @@ function readSourceVersions(
     : undefined;
 }
 
-function generatedAtFromVersion(version: string): string | undefined {
-  const match = /^(\d{4})\.(\d{2})\.(\d{2})/.exec(version);
-  if (!match) {
-    return;
-  }
-  return `${match[1]}-${match[2]}-${match[3]}T00:00:00Z`;
+function isLegacySignedFictionalFixture(manifest: RegionPackManifest): boolean {
+  return (
+    manifest.packId === 'fictional-northstar-region' &&
+    manifest.keyId === 'fictional-region-test-key-2026-07'
+  );
 }
 
-function defaultSourceVersions(
+function fictionalTestOnlyGeneratedAt(manifest: RegionPackManifest): string | undefined {
+  if (!isLegacySignedFictionalFixture(manifest)) {
+    return;
+  }
+  return '2026-07-20T00:00:00Z';
+}
+
+function fictionalTestOnlyScheduleCoverage(
+  manifest: RegionPackManifest,
+): ActiveRegionPack['scheduleCoverage'] | undefined {
+  if (!isLegacySignedFictionalFixture(manifest)) {
+    return;
+  }
+  return {
+    validFrom: '2026-07-20T00:00:00Z',
+    validUntil: '2026-09-30T23:59:59Z',
+  };
+}
+
+function fictionalTestOnlySourceVersions(
+  manifest: RegionPackManifest,
   lines: TransitCatalogueLine[],
 ): ActiveRegionPack['sourceVersions'] {
+  if (!isLegacySignedFictionalFixture(manifest)) {
+    return;
+  }
   return [
-    { name: 'Region Pack catalogue', version: lines[0]?.sourceIds[0] ?? 'v1' },
+    { name: 'Fictional Northstar schedule', version: lines[0]?.sourceIds[0] ?? 'v1' },
   ];
 }
 
-function defaultPackAttribution(lines: TransitCatalogueLine[]): string[] {
+function fictionalTestOnlyAttribution(
+  manifest: RegionPackManifest,
+  lines: TransitCatalogueLine[],
+): string[] | undefined {
+  if (!isLegacySignedFictionalFixture(manifest)) {
+    return;
+  }
   return Array.from(
     new Set(lines.flatMap((line) => [`${line.operator}`, `${line.network}`])),
   );

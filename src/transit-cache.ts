@@ -4,8 +4,8 @@ import type {
   TransitCacheStatus,
   TransitCacheWindowRequest,
   TransitCacheWindowResponse,
-  TransitRetrievalWindow,
 } from './extension-messages';
+import { clipLinesToRetrievalWindow } from './retrieval-window';
 
 export const transitCacheDbName = 'transitstay-persistent-transit-cache';
 export const transitCacheEntryStoreName = 'transit-artifacts';
@@ -17,6 +17,7 @@ interface TransitCacheEntry {
   bytes: number;
   key: string;
   lines: ActiveTransitLine[];
+  lineIds: string[];
   packId: string;
   packKeyId: string;
   packVersion: string;
@@ -92,14 +93,15 @@ export async function readOrCreateTransitCacheWindow(
     const cached = await readEntry(db, key);
     if (cached) {
       await markReferenced(db, key);
-      return { hit: true, lines: filterRequestedLines(cached.lines, request.lineIds) };
+      return { hit: true, lines: cached.lines };
     }
 
-    const lines = activePack.lines.filter((line) =>
-      lineHasPointInRetrievalWindow(line, request.retrievalWindow),
+    const lines = clipLinesToRetrievalWindow(
+      filterRequestedLines(activePack.lines, request.lineIds),
+      request.retrievalWindow,
     );
     await writeEntry(db, buildEntry(request, lines));
-    return { hit: false, lines: filterRequestedLines(lines, request.lineIds) };
+    return { hit: false, lines };
   } finally {
     db.close();
   }
@@ -111,6 +113,7 @@ export function cacheKey(request: TransitCacheWindowRequest): string {
     request.packId,
     request.packVersion,
     request.packKeyId,
+    `lines:${selectedLineIds(request.lineIds).join(',')}`,
     `x${window.tileWest}-${window.tileEast}`,
     `y${window.tileNorth}-${window.tileSouth}`,
   ].join('|');
@@ -125,6 +128,7 @@ function buildEntry(
     bytes: 0,
     key: cacheKey(request),
     lines,
+    lineIds: selectedLineIds(request.lineIds),
     packId: request.packId,
     packKeyId: request.packKeyId,
     packVersion: request.packVersion,
@@ -169,7 +173,7 @@ async function writeEntry(db: IDBDatabase, entry: TransitCacheEntry): Promise<vo
     const existingRequest = entryStore.get(entry.key);
     existingRequest.onsuccess = () => {
       const existing = readCacheEntry(existingRequest.result);
-      const keys = existing ? meta.keys : [...meta.keys, entry.key];
+      const keys = existing ? meta.keys : sortedClockKeys([...meta.keys, entry.key]);
       const cacheBytes = meta.cacheBytes - (existing?.bytes ?? 0) + entry.bytes;
       entryStore.put(entry);
       metaStore.put(
@@ -276,7 +280,7 @@ function normalizeMeta(value: unknown): TransitCacheMeta {
   const quotaBytes = readPositiveInteger(record?.quotaBytes) ?? currentQuotaBytes;
   currentQuotaBytes = quotaBytes;
   const keys = Array.isArray(record?.keys)
-    ? record.keys.filter((key): key is string => typeof key === 'string')
+    ? sortedClockKeys(record.keys.filter((key): key is string => typeof key === 'string'))
     : [];
   const cacheBytes = readNonNegativeInteger(record?.cacheBytes) ?? 0;
   const cursor =
@@ -295,6 +299,8 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     typeof record.packKeyId !== 'string' ||
     typeof record.packVersion !== 'string' ||
     typeof record.referenced !== 'boolean' ||
+    !Array.isArray(record.lineIds) ||
+    !record.lineIds.every((lineId) => typeof lineId === 'string') ||
     !Array.isArray(record.lines)
   ) {
     return;
@@ -314,30 +320,16 @@ function filterRequestedLines(
   lines: ActiveTransitLine[],
   lineIds: string[],
 ): ActiveTransitLine[] {
-  const requested = new Set(lineIds);
+  const requested = new Set(selectedLineIds(lineIds));
   return lines.filter((line) => requested.has(line.id));
 }
 
-function lineHasPointInRetrievalWindow(
-  line: ActiveTransitLine,
-  retrievalWindow: TransitRetrievalWindow,
-): boolean {
-  return (
-    line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) ||
-    line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
-  );
+function selectedLineIds(lineIds: string[]): string[] {
+  return Array.from(new Set(lineIds)).sort();
 }
 
-function pointIsInRetrievalWindow(
-  point: ActiveTransitLine['route'][number],
-  retrievalWindow: TransitRetrievalWindow,
-): boolean {
-  return (
-    point.x >= retrievalWindow.west &&
-    point.x <= retrievalWindow.east &&
-    point.y >= retrievalWindow.north &&
-    point.y <= retrievalWindow.south
-  );
+function sortedClockKeys(keys: string[]): string[] {
+  return Array.from(new Set(keys)).sort();
 }
 
 function openTransitCacheDb(): Promise<IDBDatabase> {

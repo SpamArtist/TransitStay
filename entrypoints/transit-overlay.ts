@@ -12,6 +12,11 @@ import {
   type TransitRetrievalWindow,
   type TransitStayMessage,
 } from '../src/extension-messages';
+import {
+  clipLinesToRetrievalWindow,
+  lineHasPointInRetrievalWindow,
+  pointIsInRetrievalWindow,
+} from '../src/retrieval-window';
 
 const rootId = 'transitstay-root';
 const fixtureSelector =
@@ -127,6 +132,7 @@ const retrievalWorldMax = 100;
 const retrievalWorldMin = 0;
 const retrievalBoundaryEpsilon = 1e-9;
 const expiryWarningMs = 30 * 24 * 60 * 60 * 1000;
+const stalePackAgeWarningDays = 7;
 
 export default defineUnlistedScript(() => {
   if (document.getElementById(rootId)) {
@@ -942,6 +948,9 @@ function packAgeText(pack: ActiveRegionPack): string | undefined {
     0,
     Math.floor((Date.now() - Date.parse(generatedAt)) / (24 * 60 * 60 * 1000)),
   );
+  if (ageDays <= stalePackAgeWarningDays) {
+    return;
+  }
   return `Cached pack age: ${ageDays} day${ageDays === 1 ? '' : 's'}.`;
 }
 
@@ -1060,7 +1069,10 @@ async function decodeSelectedTransitLines(
         resolve(
           selectedLines.filter((line) =>
             lineHasPointInRetrievalWindow(line, retrievalWindow),
-          ),
+          ).flatMap((line) => {
+            const clipped = clipLinesToRetrievalWindow([line], retrievalWindow)[0];
+            return clipped ? [clipped] : [];
+          }),
         );
       }, decodeDelayMs);
     });
@@ -1122,10 +1134,56 @@ async function decodeSelectedTransitLinesInWorker(
         point.x <= retrievalWindow.east &&
         point.y >= retrievalWindow.north &&
         point.y <= retrievalWindow.south;
-      const lineInWindow = (line) =>
-        line.route.some(pointInWindow) || line.stops.some(pointInWindow);
+      const pushPoint = (points, point) => {
+        const previous = points.at(-1);
+        if (!previous || previous.x !== point.x || previous.y !== point.y) points.push(point);
+      };
+      const clipSegment = (start, end) => {
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        let enter = 0;
+        let leave = 1;
+        for (const [p, q] of [
+          [-dx, start.x - retrievalWindow.west],
+          [dx, retrievalWindow.east - start.x],
+          [-dy, start.y - retrievalWindow.north],
+          [dy, retrievalWindow.south - start.y],
+        ]) {
+          if (p === 0) {
+            if (q < 0) return;
+            continue;
+          }
+          const t = q / p;
+          if (p < 0) enter = Math.max(enter, t);
+          else leave = Math.min(leave, t);
+          if (enter > leave) return;
+        }
+        return [
+          { x: start.x + enter * dx, y: start.y + enter * dy },
+          { x: start.x + leave * dx, y: start.y + leave * dy },
+        ];
+      };
+      const clipRoute = (route) => {
+        const clipped = [];
+        for (let index = 1; index < route.length; index += 1) {
+          const segment = clipSegment(route[index - 1], route[index]);
+          if (!segment) continue;
+          pushPoint(clipped, segment[0]);
+          pushPoint(clipped, segment[1]);
+        }
+        return clipped;
+      };
+      const clipLine = (line) => {
+        const route = clipRoute(line.route);
+        const stops = line.stops.filter(pointInWindow);
+        if (route.length < 2 && stops.length === 0) return;
+        return { ...line, route, stops };
+      };
       setTimeout(() => {
-        self.postMessage(selectedLines.filter(lineInWindow));
+        self.postMessage(selectedLines.flatMap((line) => {
+          const clipped = clipLine(line);
+          return clipped ? [clipped] : [];
+        }));
       }, decodeDelayMs);
     };
   `;
@@ -1160,28 +1218,6 @@ function readInjectedDecodeDelay(): unknown {
   return (
     window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: unknown }
   ).__transitstayDecodeDelayMs;
-}
-
-function lineHasPointInRetrievalWindow(
-  line: ActiveTransitLine,
-  retrievalWindow: RetrievalWindow,
-): boolean {
-  return (
-    line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) ||
-    line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
-  );
-}
-
-function pointIsInRetrievalWindow(
-  point: ActiveTransitLine['route'][number],
-  retrievalWindow: RetrievalWindow,
-): boolean {
-  return (
-    point.x >= retrievalWindow.west &&
-    point.x <= retrievalWindow.east &&
-    point.y >= retrievalWindow.north &&
-    point.y <= retrievalWindow.south
-  );
 }
 
 function retrievalWindowLabel(retrievalWindow: RetrievalWindow): string {
