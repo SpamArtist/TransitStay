@@ -309,18 +309,35 @@ test('isolates IndexedDB failures from the property portal', async () => {
 
 test('does not present expired or not-yet-valid schedule coverage as current', async () => {
   const popup = await openPopup();
-  for (const scheduleCoverage of [
-    { validFrom: '2026-01-01T00:00:00Z', validUntil: '2026-01-31T23:59:59Z' },
-    { validFrom: '2026-12-01T00:00:00Z', validUntil: '2026-12-31T23:59:59Z' },
-  ]) {
-    await seedActiveRegionPackForTestSetup(popup, activePackFixture(scheduleCoverage));
-    await routeRegionPackNetworkFailure();
-    await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-    await expect(popup.getByRole('status')).toHaveText(
-      'No compatible fictional property map was found. The host remains unchanged.',
-    );
-    await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
-  }
+  await seedActiveRegionPackForTestSetup(
+    popup,
+    activePackFixture({
+      validFrom: '2026-12-01T00:00:00Z',
+      validUntil: '2026-12-31T23:59:59Z',
+    }),
+  );
+  await routeRegionPackNetworkFailure();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+
+  await seedActiveRegionPack(
+    popup,
+    activePackFixture({
+      validFrom: '2026-01-01T00:00:00Z',
+      validUntil: '2026-01-31T23:59:59Z',
+    }),
+  );
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'coverage-expired');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Coverage expired. Update required before transit data can be shown.',
+  );
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
   await popup.close();
 });
 
@@ -720,6 +737,95 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await popup.close();
 });
 
+test('explains coverage freshness attribution and recovery states', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await seedActiveRegionPack(popup, freshnessPack());
+  await routeRegionPackNetworkFailure();
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-coverage-status', 'warning');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    /Cached pack age: \d+ days\./,
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    /Valid until 2026-08-10\./,
+  );
+  await expect(overlay).toContainText('Pack generated: 2026-07-01');
+  await expect(overlay).toContainText('Source versions: MVG GTFS 2026.07.01');
+  await expect(overlay).toContainText('Transit attribution: MVG; OpenStreetMap contributors');
+
+  await selectTransitLine('Window Local');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  const firstWindow = await overlay.getAttribute('data-transitstay-retrieval-window');
+
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'no-viewport-features');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Selected Transit Lines have no features in this viewport.',
+  );
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '1');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(overlay).not.toHaveAttribute(
+    'data-transitstay-retrieval-window',
+    firstWindow ?? '',
+  );
+
+  await emitFixtureMapState({
+    bounds: { north: 130, east: 160, south: 160, west: 130 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Unsupported area. Munich Alpha coverage is unavailable here.',
+  );
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  const mapAttribution = fixturePage.locator('.map-attribution');
+  await expect(mapAttribution).toBeVisible();
+  const overlap = await overlay.evaluate(() => {
+    const root = document.querySelector('#transitstay-root');
+    const attribution = document.querySelector('.map-attribution');
+    if (!(root instanceof HTMLElement) || !(attribution instanceof HTMLElement)) {
+      return true;
+    }
+    const panel = root.shadowRoot?.querySelector('.panel');
+    if (!(panel instanceof HTMLElement)) {
+      return true;
+    }
+    const panelRect = panel.getBoundingClientRect();
+    const attributionRect = attribution.getBoundingClientRect();
+    return !(
+      panelRect.right < attributionRect.left ||
+      panelRect.left > attributionRect.right ||
+      panelRect.bottom < attributionRect.top ||
+      panelRect.top > attributionRect.bottom
+    );
+  });
+  expect(overlap).toBe(false);
+
+  await popup.close();
+});
+
 async function openPopup(): Promise<Page> {
   return await openExtensionPopup(context, extensionId);
 }
@@ -767,23 +873,19 @@ async function routeRegionPackNetworkFailure(): Promise<void> {
 function activePackFixture(scheduleCoverage: {
   validFrom: string;
   validUntil: string;
-}): unknown {
+}): ActiveRegionPack {
   return {
     id: 'fictional-northstar-region',
     keyId: 'fictional-region-test-key-2026-07',
     lines: [
-      {
-        color: '#d33f49',
-        corridor: 'North Quay - Linden Park',
-        id: 'fictional-bus-42',
-        label: 'Bus 42',
-        mode: 'scheduled-bus',
-        route: [
-          { x: 18, y: 74 },
-          { x: 42, y: 50 },
-        ],
-        stops: [{ id: 'fictional-bus-42-stop-1', x: 18, y: 74 }],
-      },
+      activeLine(
+        'fictional-bus-42',
+        'scheduled-bus',
+        'Bus 42',
+        'Fictional Transit Authority',
+        'North Quay - Linden Park',
+        '#d33f49',
+      ),
     ],
     scheduleCoverage,
     version: '2026.07.20-fictional.1',
@@ -879,6 +981,28 @@ function retrievalWindowPack(): ActiveRegionPack {
       ]),
     ],
     version: '2026.07.21',
+  };
+}
+
+function freshnessPack(): ActiveRegionPack {
+  return {
+    attribution: ['MVG', 'OpenStreetMap contributors'],
+    generatedAt: '2026-07-01T00:00:00Z',
+    id: 'freshness-pack',
+    installedAt: '2026-07-01T00:00:00Z',
+    keyId: 'test-key',
+    lines: [
+      activeLineWithPoints('window-local', 'Window Local', '#d33f49', [
+        { x: 10, y: 10 },
+        { x: 22, y: 22 },
+      ]),
+    ],
+    scheduleCoverage: {
+      validFrom: '2026-01-01T00:00:00Z',
+      validUntil: '2026-08-10T23:59:59Z',
+    },
+    sourceVersions: [{ name: 'MVG GTFS', version: '2026.07.01' }],
+    version: '2026.07.01',
   };
 }
 

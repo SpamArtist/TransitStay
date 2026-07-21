@@ -60,6 +60,13 @@ export interface ActiveRegionPack {
   id: string;
   version: string;
   keyId: string;
+  generatedAt?: string;
+  sourceVersions?: Array<{
+    name: string;
+    version: string;
+  }>;
+  attribution?: string[];
+  installedAt?: string;
   scheduleCoverage?: {
     validFrom: string;
     validUntil: string;

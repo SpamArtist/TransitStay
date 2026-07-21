@@ -16,6 +16,16 @@ export interface RegionPackManifest {
   packId: string;
   version: string;
   keyId: string;
+  generatedAt?: string;
+  sourceVersions?: Array<{
+    name: string;
+    version: string;
+  }>;
+  attribution?: string[];
+  scheduleCoverage?: {
+    validFrom: string;
+    validUntil: string;
+  };
   compatibility: {
     minExtensionVersion: string;
     maxSchemaVersion: number;
@@ -384,10 +394,21 @@ function buildActivePack(
   });
 
   return {
+    attribution:
+      readStringArray(manifest.attribution) ??
+      defaultPackAttribution(catalogue.lines),
+    generatedAt: isIsoDate(manifest.generatedAt)
+      ? manifest.generatedAt
+      : generatedAtFromVersion(manifest.version),
     id: manifest.packId,
+    installedAt: new Date().toISOString(),
     version: manifest.version,
     keyId: manifest.keyId,
     lines,
+    scheduleCoverage: readScheduleCoverage(manifest.scheduleCoverage),
+    sourceVersions:
+      readSourceVersions(manifest.sourceVersions) ??
+      defaultSourceVersions(catalogue.lines),
   };
 }
 
@@ -399,7 +420,7 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
     !isNonEmptyString(record.version) ||
     !isNonEmptyString(record.keyId) ||
     !Array.isArray(record.lines) ||
-    !isScheduleCoverageCurrent(record.scheduleCoverage)
+    isScheduleCoverageNotYetValid(record.scheduleCoverage)
   ) {
     return;
   }
@@ -442,10 +463,14 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
 
   const coverage = readScheduleCoverage(record.scheduleCoverage);
   return {
+    attribution: readStringArray(record.attribution),
+    generatedAt: isIsoDate(record.generatedAt) ? record.generatedAt : undefined,
     id: record.id,
+    installedAt: isIsoDate(record.installedAt) ? record.installedAt : undefined,
     keyId: record.keyId,
     lines,
     scheduleCoverage: coverage,
+    sourceVersions: readSourceVersions(record.sourceVersions),
     version: record.version,
   };
 }
@@ -495,17 +520,56 @@ function readScheduleCoverage(
   }
 }
 
-function isScheduleCoverageCurrent(value: unknown): boolean {
+function isScheduleCoverageNotYetValid(value: unknown): boolean {
   const coverage = readScheduleCoverage(value);
   if (value !== undefined && !coverage) {
-    return false;
+    return true;
   }
   if (!coverage) {
-    return true;
+    return false;
   }
 
   const now = Date.now();
-  return Date.parse(coverage.validFrom) <= now && now <= Date.parse(coverage.validUntil);
+  return now < Date.parse(coverage.validFrom);
+}
+
+function readSourceVersions(
+  value: unknown,
+): ActiveRegionPack['sourceVersions'] | undefined {
+  if (!Array.isArray(value)) {
+    return;
+  }
+  const versions = value.flatMap((candidate) => {
+    const record = readRecord(candidate);
+    return isNonEmptyString(record?.name) && isNonEmptyString(record.version)
+      ? [{ name: record.name, version: record.version }]
+      : [];
+  });
+  return versions.length === value.length && versions.length > 0
+    ? versions
+    : undefined;
+}
+
+function generatedAtFromVersion(version: string): string | undefined {
+  const match = /^(\d{4})\.(\d{2})\.(\d{2})/.exec(version);
+  if (!match) {
+    return;
+  }
+  return `${match[1]}-${match[2]}-${match[3]}T00:00:00Z`;
+}
+
+function defaultSourceVersions(
+  lines: TransitCatalogueLine[],
+): ActiveRegionPack['sourceVersions'] {
+  return [
+    { name: 'Region Pack catalogue', version: lines[0]?.sourceIds[0] ?? 'v1' },
+  ];
+}
+
+function defaultPackAttribution(lines: TransitCatalogueLine[]): string[] {
+  return Array.from(
+    new Set(lines.flatMap((line) => [`${line.operator}`, `${line.network}`])),
+  );
 }
 
 function assertKnownLineIds(
