@@ -641,6 +641,85 @@ test('preserves Transit Selection through viewport changes and temporary absence
   await expect(overlay.getByRole('button', { name: /Bus 42/ })).toBeVisible();
 });
 
+test('refreshes the Retrieval Window atomically for selected fictional lines', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await selectTransitLine('Window Remote');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '2');
+  await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:0-1,y:0-1');
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-local');
+  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toHaveCount(0);
+
+  const retainedPath = await overlay
+    .locator('[data-transitstay-route="window-local"]')
+    .getAttribute('d');
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'moving',
+  });
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
+    'd',
+    retainedPath ?? '',
+  );
+
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:2-3,y:2-3');
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:1-3,y:1-3');
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '2');
+  await expect(overlay).toHaveAttribute('data-transitstay-max-svg-updates-per-frame', '1');
+
+  await fixturePage.evaluate(() => {
+    (
+      window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: number }
+    ).__transitstayDecodeDelayMs = 100;
+  });
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-canceled-preparations', /[1-9]/);
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
+  await fixturePage.evaluate(() => {
+    delete (
+      window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: number }
+    ).__transitstayDecodeDelayMs;
+  });
+
+  await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+
+  await popup.close();
+});
+
 async function openPopup(): Promise<Page> {
   return await openExtensionPopup(context, extensionId);
 }
@@ -785,6 +864,24 @@ function catalogueIdentityPack(): ActiveRegionPack {
   };
 }
 
+function retrievalWindowPack(): ActiveRegionPack {
+  return {
+    id: 'retrieval-window-pack',
+    keyId: 'test-key',
+    lines: [
+      activeLineWithPoints('window-local', 'Window Local', '#d33f49', [
+        { x: 10, y: 10 },
+        { x: 22, y: 22 },
+      ]),
+      activeLineWithPoints('window-remote', 'Window Remote', '#0077b6', [
+        { x: 82, y: 82 },
+        { x: 92, y: 92 },
+      ]),
+    ],
+    version: '2026.07.21',
+  };
+}
+
 function activeLine(
   id: string,
   mode: ActiveRegionPack['lines'][number]['mode'],
@@ -827,6 +924,72 @@ function activeLine(
       { id: `${id}-stop-b`, x: 42, y: 50 },
     ],
   };
+}
+
+function activeLineWithPoints(
+  id: string,
+  label: string,
+  color: string,
+  route: Array<{ x: number; y: number }>,
+): ActiveRegionPack['lines'][number] {
+  return {
+    id,
+    nationalIdentity: id,
+    operator: 'Window Transit',
+    network: 'Window Test Network',
+    sourceIds: [`${id}-source`],
+    regionalFragments: [
+      {
+        id: `${id}-fragment`,
+        sourceId: `${id}-source`,
+        regionId: 'window-test',
+        geometryId: `${id}-geometry`,
+      },
+    ],
+    mode: 'scheduled-bus',
+    label,
+    corridor: 'Window test',
+    color,
+    route,
+    stops: route.map((point, index) => ({
+      id: `${id}-stop-${index + 1}`,
+      ...point,
+    })),
+  };
+}
+
+async function emitFixtureMapState({
+  bounds,
+  movement,
+}: {
+  bounds: { east: number; north: number; south: number; west: number };
+  movement: 'idle' | 'moving' | 'settled';
+}): Promise<void> {
+  await fixturePage.evaluate(
+    ({ nextBounds, nextMovement }) => {
+      const map = document.querySelector('[data-property-map]');
+      if (!(map instanceof HTMLElement)) {
+        throw new Error('Fixture property map missing');
+      }
+      const rect = map.getBoundingClientRect();
+      window.dispatchEvent(
+        new CustomEvent('transitstay:property-map-state', {
+          detail: {
+            bounds: nextBounds,
+            zoom: 1,
+            dimensions: { width: rect.width, height: rect.height },
+            movement: nextMovement,
+            alignmentMarkers: [
+              { id: 'fictional-property-a', x: 24, y: 31 },
+              { id: 'fictional-property-b', x: 66, y: 58 },
+            ],
+            mountPoint: { x: rect.left, y: rect.top },
+          },
+        }),
+      );
+    },
+    { nextBounds: bounds, nextMovement: movement },
+  );
 }
 
 async function grantFixtureAccess(): Promise<void> {
