@@ -122,6 +122,7 @@ const retrievalTileSize = 25;
 const retrievalWorldMax = 100;
 const retrievalWorldMin = 0;
 const retrievalBoundaryEpsilon = 1e-9;
+const expiryWarningMs = 30 * 24 * 60 * 60 * 1000;
 
 export default defineUnlistedScript(() => {
   if (document.getElementById(rootId)) {
@@ -267,11 +268,23 @@ async function mountTransitStay(): Promise<void> {
           height: 7px;
           width: 7px;
         }
+        .dot.warning { background: #ffd166; }
+        .dot.error { background: #ef476f; }
         .note {
           color: #bcccdc;
           font-size: 11px;
           line-height: 1.4;
           margin: 10px 0 0;
+        }
+        .provenance {
+          border-top: 1px solid rgba(255, 255, 255, 0.16);
+          color: #bcccdc;
+          display: grid;
+          font-size: 10px;
+          gap: 4px;
+          line-height: 1.35;
+          margin: 12px 0 0;
+          padding: 10px 0 0;
         }
         .section-title {
           color: #d9e2ec;
@@ -365,7 +378,7 @@ async function mountTransitStay(): Promise<void> {
       <section class="panel">
         <p class="eyebrow">TransitStay</p>
         <h2>Transit Overlay</h2>
-        <p class="state"><span class="dot"></span>Fictional Transit Lines active</p>
+        <p class="state" data-transitstay-status><span class="dot"></span>Fictional Transit Lines active</p>
         <p class="section-title">Transit Modes</p>
         <div class="mode-grid" data-transitstay-mode-list></div>
         <p class="section-title">Transit Lines</p>
@@ -374,6 +387,7 @@ async function mountTransitStay(): Promise<void> {
         <p class="selected-list" data-transitstay-selected-list>None selected</p>
         <p class="limit-message" role="status" data-transitstay-limit-message></p>
         <p class="note">Select up to four fictional Transit Lines.</p>
+        <div class="provenance" data-transitstay-provenance></div>
       </section>
     `;
 
@@ -388,8 +402,16 @@ async function mountTransitStay(): Promise<void> {
 
     document.documentElement.append(root);
 
+    const status = shadow.querySelector('[data-transitstay-status]');
+    const provenance = shadow.querySelector('[data-transitstay-provenance]');
+    if (!(status instanceof HTMLElement) || !(provenance instanceof HTMLElement)) {
+      throw new Error('TransitStay status controls are missing');
+    }
+    renderPackProvenance(provenance, activePack);
+    renderPackStatus(root, status, activePack);
+
     const selection = new TransitSelectionController(root, shadow, activePack.lines);
-    renderer = new TransitOverlayRenderer(root, mapLayer, selection);
+    renderer = new TransitOverlayRenderer(root, mapLayer, selection, status, activePack);
     selection.addEventListener('selection-change', () => {
       renderer?.renderLatest();
     });
@@ -663,6 +685,8 @@ class TransitOverlayRenderer {
     private readonly root: HTMLElement,
     private readonly mapLayer: SVGSVGElement,
     private readonly selection: TransitSelectionController,
+    private readonly status: HTMLElement,
+    private readonly activePack: ActiveRegionPack,
   ) {}
 
   renderSettled(state: PropertyMapState): void {
@@ -676,6 +700,30 @@ class TransitOverlayRenderer {
       return;
     }
 
+    const coverageState = scheduleCoverageState(this.activePack);
+    if (coverageState === 'expired') {
+      this.clearPreparedState('coverage-expired');
+      renderStatus(
+        this.root,
+        this.status,
+        'error',
+        'Coverage expired. Update required before transit data can be shown.',
+      );
+      return;
+    }
+
+    if (!boundsOverlapSupportedRegion(state.bounds)) {
+      this.clearPreparedState('unsupported-area');
+      renderStatus(
+        this.root,
+        this.status,
+        'error',
+        'Unsupported area. Munich Alpha coverage is unavailable here.',
+      );
+      return;
+    }
+
+    renderPackStatus(this.root, this.status, this.activePack);
     const requestId = ++this.latestRequestId;
     const retrievalWindow = calculateRetrievalWindow(state);
     const selectedLines = this.selection.selectedLines();
@@ -762,14 +810,25 @@ class TransitOverlayRenderer {
     )
       .map((route) => route.getAttribute('d') ?? '')
       .join(' ');
+    if (
+      preparedOverlay.decodeLineIds.length === 0 &&
+      this.selection.selectedLines().length > 0
+    ) {
+      this.root.dataset.transitstayState = 'no-viewport-features';
+      renderStatus(
+        this.root,
+        this.status,
+        'warning',
+        'Selected Transit Lines have no features in this viewport.',
+      );
+    } else {
+      renderPackStatus(this.root, this.status, this.activePack);
+    }
   }
 
   failClosed(): void {
     this.latestRequestId += 1;
-    this.pendingOverlay = undefined;
-    this.mapLayer.innerHTML = '';
-    delete this.root.dataset.transitstayLastPath;
-    this.root.dataset.transitstayState = 'failed-closed';
+    this.clearPreparedState('failed-closed');
   }
 
   teardown(): void {
@@ -783,6 +842,129 @@ class TransitOverlayRenderer {
     this.mapLayer.innerHTML = '';
     this.root.replaceChildren();
   }
+
+  private clearPreparedState(state: string): void {
+    this.pendingOverlay = undefined;
+    this.mapLayer.innerHTML = '';
+    delete this.root.dataset.transitstayLastPath;
+    this.root.dataset.transitstayState = state;
+    this.root.dataset.transitstayDecodedLineIds = '';
+    this.root.dataset.transitstayFeatureLineIds = '';
+  }
+}
+
+function boundsOverlapSupportedRegion(bounds: PropertyMapState['bounds']): boolean {
+  return (
+    bounds.east >= retrievalWorldMin &&
+    bounds.west <= retrievalWorldMax &&
+    bounds.south >= retrievalWorldMin &&
+    bounds.north <= retrievalWorldMax
+  );
+}
+
+function renderPackStatus(
+  root: HTMLElement,
+  status: HTMLElement,
+  pack: ActiveRegionPack,
+): void {
+  const coverageState = scheduleCoverageState(pack);
+  if (coverageState === 'expired') {
+    renderStatus(
+      root,
+      status,
+      'error',
+      'Coverage expired. Update required before transit data can be shown.',
+    );
+    return;
+  }
+
+  const staleText = packAgeText(pack);
+  const expiryText = coverageExpiryText(pack);
+  if (coverageState === 'expiring') {
+    renderStatus(
+      root,
+      status,
+      'warning',
+      `Coverage update due soon. ${[staleText, expiryText].filter(Boolean).join(' ')}`,
+    );
+    return;
+  }
+
+  renderStatus(
+    root,
+    status,
+    staleText ? 'warning' : 'ok',
+    [staleText ?? 'Fictional Transit Lines active', expiryText]
+      .filter(Boolean)
+      .join(' '),
+  );
+}
+
+function renderStatus(
+  root: HTMLElement,
+  status: HTMLElement,
+  tone: 'ok' | 'warning' | 'error',
+  message: string,
+): void {
+  const dotClass = tone === 'ok' ? 'dot' : `dot ${tone}`;
+  status.innerHTML = `<span class="${dotClass}"></span>${message}`;
+  root.dataset.transitstayCoverageStatus = tone;
+  root.dataset.transitstayStatusMessage = message;
+}
+
+function scheduleCoverageState(
+  pack: ActiveRegionPack,
+): 'current' | 'expiring' | 'expired' {
+  const validUntil = pack.scheduleCoverage?.validUntil;
+  if (!validUntil) {
+    return 'current';
+  }
+  const expiresAt = Date.parse(validUntil);
+  if (Date.now() > expiresAt) {
+    return 'expired';
+  }
+  return expiresAt - Date.now() <= expiryWarningMs ? 'expiring' : 'current';
+}
+
+function packAgeText(pack: ActiveRegionPack): string | undefined {
+  if (!pack.scheduleCoverage) {
+    return;
+  }
+  const generatedAt = pack.generatedAt ?? pack.installedAt;
+  if (!generatedAt) {
+    return;
+  }
+  const ageDays = Math.max(
+    0,
+    Math.floor((Date.now() - Date.parse(generatedAt)) / (24 * 60 * 60 * 1000)),
+  );
+  return `Cached pack age: ${ageDays} day${ageDays === 1 ? '' : 's'}.`;
+}
+
+function coverageExpiryText(pack: ActiveRegionPack): string | undefined {
+  const validUntil = pack.scheduleCoverage?.validUntil;
+  if (!validUntil) {
+    return;
+  }
+  return `Valid until ${new Date(validUntil).toISOString().slice(0, 10)}.`;
+}
+
+function renderPackProvenance(
+  provenance: HTMLElement,
+  pack: ActiveRegionPack,
+): void {
+  const generated = pack.generatedAt
+    ? new Date(pack.generatedAt).toISOString().slice(0, 10)
+    : 'Unknown';
+  const sources = pack.sourceVersions
+    ?.map((source) => `${source.name} ${source.version}`)
+    .join('; ') ?? 'Unknown';
+  const attribution = pack.attribution?.join('; ') ?? 'Transit attribution unavailable';
+  provenance.textContent = [
+    `Pack generated: ${generated}`,
+    `Source versions: ${sources}`,
+    `Transit attribution: ${attribution}`,
+  ].join('\n');
 }
 
 function calculateRetrievalWindow(state: PropertyMapState): RetrievalWindow {
