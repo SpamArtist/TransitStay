@@ -23,6 +23,9 @@ import {
   routeRegionPack as routeRegionPackFiles,
 } from './support/extension-harness';
 import {
+  GET_TRANSIT_CACHE_WINDOW,
+  STORE_TRANSIT_CACHE_WINDOW,
+  type TransitCacheWindowResponse,
   type TransitStayMessage,
 } from '../../src/extension-messages';
 
@@ -285,8 +288,53 @@ test('rejects oversized Region Pack responses before activation', async () => {
   await popup.close();
 });
 
+test('isolates signed Region Pack install failures from the property portal', async () => {
+  const popup = await openPopup();
+  await routeRegionPack('manifest-missing-generated-at.json');
 
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
 
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+  await popup.close();
+});
+
+test('does not present expired or not-yet-valid schedule coverage as current', async () => {
+  const popup = await openPopup();
+  await routeRegionPack('manifest-schedule-future.json');
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+
+  await routeRegionPack('manifest-schedule-expired.json');
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await popup.close();
+});
+
+test('fails closed when required pack provenance or schedule metadata is missing', async () => {
+  const popup = await openPopup();
+  await routeRegionPack('manifest-missing-generated-at.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+  await popup.close();
+});
 
 test('isolates activation failure from an incompatible host page', async () => {
   const pageErrors: string[] = [];
@@ -535,6 +583,43 @@ test('allows four explicit Transit Line selections and preserves them on a fifth
   await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toBeAttached();
 });
 
+test('drives Transit Selection from national catalogue identities', async () => {
+  const popup = await openPopup();
+  await installSignedRegionPack(popup, 'manifest-catalogue-identity.json');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ })).toBeVisible();
+  await expect(overlay.getByRole('button', { name: /Fictional South Loop.*Quartz/ })).toBeVisible();
+  await expect(overlay.getByRole('button', { name: /^Regional 12\s+Regional rail\s+Select$/ })).toBeVisible();
+  await expect(overlay.getByText('Regional 12 (')).toHaveCount(0);
+
+  await overlay.getByLabel('U-Bahn').uncheck();
+  await expect(overlay.getByRole('button', { name: /L2/ })).toHaveCount(0);
+  await overlay.getByLabel('U-Bahn').check();
+
+  await overlay.getByRole('button', { name: /Fictional North Loop.*Cedar/ }).click();
+  await expect(overlay.locator('[data-transitstay-selected-list]')).toContainText(
+    'L2 (Fictional North Loop, Fictional North Loop Network, Cedar Gate - Glass Harbor)',
+  );
+  await expect(overlay.locator('[data-transitstay-route="north-u2"]')).toBeAttached();
+  await overlay.getByRole('button', { name: /Fictional South Loop.*Quartz/ }).click();
+  await selectTransitLine('Regional 12');
+  await expect(overlay.locator('[data-transitstay-selected-list]')).toContainText(
+    'Regional 12',
+  );
+  await expect(overlay.locator('[data-transitstay-selected-list]')).not.toContainText(
+    'Regional 12 (',
+  );
+  await selectTransitLine('LX 90');
+  await selectTransitLine('Bus 41');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+
+  await selectTransitLine('Tram 7');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="tram-7"]')).toHaveCount(0);
+
+  await popup.close();
+});
 
 test('preserves Transit Selection through viewport changes and temporary absence', async () => {
   await enableOverlay();
@@ -562,16 +647,556 @@ test('preserves Transit Selection through viewport changes and temporary absence
   await expect(overlay.getByRole('button', { name: /Bus 42/ })).toBeVisible();
 });
 
+test('refreshes the Retrieval Window atomically for selected fictional lines', async () => {
+  const popup = await openPopup();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
 
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await selectTransitLine('Window Remote');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '2');
+  await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:0-1,y:0-1');
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-local');
+  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-worker-state', 'ready');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toHaveCount(0);
+  await selectTransitLine('Window Crossing');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-decoded-line-ids',
+    /window-crossing/,
+  );
+  const crossingPath = await overlay
+    .locator('[data-transitstay-route="window-crossing"]')
+    .getAttribute('d');
+  expect(crossingPath).toMatch(/^M \d/);
+  expect(crossingPath).not.toContain('-');
+  await selectTransitLine('Window Through');
+  await emitFixtureMapState({
+    bounds: { north: 10, east: 30, south: 20, west: 10 },
+    movement: 'settled',
+  });
+  await expect(overlay.locator('[data-transitstay-route="window-through"]')).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
 
+  const retainedPath = await overlay
+    .locator('[data-transitstay-route="window-local"]')
+    .getAttribute('d');
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'moving',
+  });
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
+    'd',
+    retainedPath ?? '',
+  );
 
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:2-3,y:2-3');
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:1-3,y:1-3');
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay).toHaveAttribute('data-transitstay-max-svg-updates-per-frame', '1');
 
+  await Promise.all([
+    emitFixtureMapState({
+      bounds: { north: 0, east: 30, south: 30, west: 0 },
+      movement: 'settled',
+    }),
+    emitFixtureMapState({
+      bounds: { north: 70, east: 100, south: 100, west: 70 },
+      movement: 'settled',
+    }),
+  ]);
+  await expect(overlay).toHaveAttribute('data-transitstay-canceled-preparations', /[1-9]/);
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
 
+  await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
 
+  await popup.close();
+});
 
+test('keeps a selected line visible when only its stop intersects the viewport', async () => {
+  const popup = await openPopup();
+  await installSignedRegionPack(popup, 'manifest-visible-stop-only.json');
 
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 10, east: 30, south: 30, west: 10 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Stop Visible');
 
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay.locator('[data-transitstay-stop="visible-stop"]')).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'stop-visible');
 
+  await popup.close();
+});
+
+test('clips declared circle region features and treats only fully outside viewports as unsupported', async () => {
+  const popup = await openPopup();
+  await installSignedRegionPack(popup, 'manifest-circular-boundary.json');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 35, east: 75, south: 65, west: 25 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Circle Crossing');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  const routePath = await overlay
+    .locator('[data-transitstay-route="circle-crossing"]')
+    .getAttribute('d');
+  expect(routePath).toMatch(/^M /);
+  expect(routePath).not.toContain('-');
+  await expect(overlay.locator('[data-transitstay-stop="circle-crossing-stop-inside"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-stop="circle-crossing-stop-outside"]')).toHaveCount(0);
+
+  await emitFixtureMapState({
+    bounds: { north: 80, east: 105, south: 105, west: 80 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await popup.close();
+});
+
+test('limits Retrieval Window processing to selected tiles on asymmetric regions', async () => {
+  const popup = await openPopup();
+  await installSignedRegionPack(popup, 'manifest-asymmetric-retrieval-window.json');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: -29, east: 139, south: -11, west: 121 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Asymmetric Local');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:1-1,y:1-1');
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-processed-tile-keys',
+    '1:1',
+  );
+  await expect(overlay).toHaveAttribute('data-transitstay-processed-line-ids', 'asym-local');
+  await expect(overlay).toHaveAttribute('data-transitstay-processed-point-count', '4');
+  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="asym-local"]')).toBeAttached();
+
+  await popup.close();
+});
+
+test('explains coverage freshness attribution and recovery states', async () => {
+  const popup = await openPopup();
+  await installSignedRegionPack(popup, 'manifest-freshness.json');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-coverage-status', 'warning');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    /Cached pack age: \d+ days\./,
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    /Valid until 2026-08-10\./,
+  );
+  await expect(overlay).toContainText('Pack generated: 2026-07-01');
+  await expect(overlay).toContainText('Source versions: Fictional Schedule 2026.07.01');
+  await expect(overlay).toContainText('Transit attribution: Fictional Transit Authors; Fictional Map Authors');
+
+  await selectTransitLine('Window Local');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  const firstWindow = await overlay.getAttribute('data-transitstay-retrieval-window');
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'no-viewport-features');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Selected Transit Lines have no features in this viewport.',
+  );
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '1');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(overlay).not.toHaveAttribute(
+    'data-transitstay-retrieval-window',
+    firstWindow ?? '',
+  );
+
+  await emitFixtureMapState({
+    bounds: { north: 130, east: 160, south: 160, west: 130 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Unsupported area. Fictional Northstar coverage is unavailable here.',
+  );
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(overlay).not.toHaveAttribute('data-transitstay-retrieval-window', /.+/);
+
+  await emitFixtureMapState({
+    bounds: { north: 80, east: 110, south: 100, west: 80 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'no-viewport-features');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Selected Transit Lines have no features in this viewport.',
+  );
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', /.+/);
+
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  const mapAttribution = fixturePage.locator('.map-attribution');
+  await expect(mapAttribution).toBeVisible();
+  const overlap = await overlay.evaluate(() => {
+    const root = document.querySelector('#transitstay-root');
+    const attribution = document.querySelector('.map-attribution');
+    if (!(root instanceof HTMLElement) || !(attribution instanceof HTMLElement)) {
+      return true;
+    }
+    const panel = root.shadowRoot?.querySelector('.panel');
+    if (!(panel instanceof HTMLElement)) {
+      return true;
+    }
+    const panelRect = panel.getBoundingClientRect();
+    const attributionRect = attribution.getBoundingClientRect();
+    return !(
+      panelRect.right < attributionRect.left ||
+      panelRect.left > attributionRect.right ||
+      panelRect.bottom < attributionRect.top ||
+      panelRect.top > attributionRect.bottom
+    );
+  });
+  expect(overlap).toBe(false);
+  await popup.close();
+});
+
+test('reuses persistent transit cache across page restarts and clears it locally', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
+  let overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
+  await expect(popup.locator('[data-cache-size]')).toHaveText('0 B');
+  expect(await hasHostAccess(`${fixtureUrl}/*`)).toBe(true);
+  expect(await hasHostAccess(regionPackOrigin)).toBe(true);
+
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await popup.close();
+});
+
+test('renders cache-hit age while refreshing the active Retrieval Window successfully', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  let overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  const cachedPath = await overlay
+    .locator('[data-transitstay-route="window-local"]')
+    .getAttribute('d');
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await routeRegionPack('manifest-retrieval-window.json');
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-refresh', 'success');
+  await expect(async () => {
+    await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
+      'd',
+      cachedPath ?? '',
+    );
+    await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  }).toPass();
+  await popup.close();
+});
+
+test('retains cache-hit overlay and age when signed pack refresh install fails', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  let overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  const cachedPath = await overlay
+    .locator('[data-transitstay-route="window-local"]')
+    .getAttribute('d');
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await routeRegionPackNetworkFailure();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-last-cache-age-ms', /^\d+$/);
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveAttribute(
+    'd',
+    cachedPath ?? '',
+  );
+  await popup.close();
+});
+
+test('lets the latest cache refresh win after rapid Retrieval Window changes', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
+  let overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Window Local');
+  await selectTransitLine('Window Remote');
+  for (const bounds of [
+    { north: 0, east: 30, south: 30, west: 0 },
+    { north: 70, east: 100, south: 100, west: 70 },
+  ]) {
+    await emitFixtureMapState({ bounds, movement: 'settled' });
+    await expect(overlay).toHaveAttribute('data-transitstay-cache-result', /hit|miss/);
+  }
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await routeRegionPack('manifest-retrieval-window-refreshed.json');
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Window Local');
+  await selectTransitLine('Window Remote');
+  await Promise.all([
+    emitFixtureMapState({
+      bounds: { north: 0, east: 30, south: 30, west: 0 },
+      movement: 'settled',
+    }),
+    emitFixtureMapState({
+      bounds: { north: 70, east: 100, south: 100, west: 70 },
+      movement: 'settled',
+    }),
+  ]);
+
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toHaveCount(0);
+  await popup.close();
+});
+
+test('rejects invalid public cache-store requests and recovers with worker output', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
+
+  let overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
+
+  const rejectedStore = await sendInvalidCacheStoreRequest(popup);
+  expect(rejectedStore).toEqual({ hit: false });
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'background-cache');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await popup.close();
+});
+
+test('enforces transit cache quota, evicts with second-chance state, and isolates storage failures', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
+  await installSignedRegionPack(popup, 'manifest-retrieval-window.json');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
+  await expectVisibleCacheSizeAtMost(popup, 20 * 1024);
+
+  await selectTransitLine('Window Remote');
+  await selectTransitLine('Window Crossing');
+  for (const bounds of [
+    { north: 0, east: 30, south: 30, west: 0 },
+    { north: 20, east: 55, south: 55, west: 20 },
+    { north: 45, east: 80, south: 80, west: 45 },
+    { north: 70, east: 100, south: 100, west: 70 },
+  ]) {
+    await emitFixtureMapState({ bounds, movement: 'settled' });
+    await expect(overlay).toHaveAttribute('data-transitstay-cache-result', /hit|miss/);
+    await expectVisibleCacheSizeAtMost(popup, 20 * 1024);
+  }
+
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', /hit|miss/);
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await routeRegionPack('manifest-quota-failure.json');
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Oversized Window');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="oversized-window"]')).toBeAttached();
+  await popup.close();
+});
 
 async function openPopup(): Promise<Page> {
   return await openExtensionPopup(context, extensionId);
@@ -617,6 +1242,17 @@ async function routeRegionPackNetworkFailure(): Promise<void> {
   });
 }
 
+async function installSignedRegionPack(
+  popup: Page,
+  manifestName: string,
+): Promise<void> {
+  await routeRegionPack(manifestName);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+}
+
 async function enableOverlay(): Promise<Page> {
   const popup = await openPopup();
 
@@ -647,11 +1283,146 @@ async function renderCount(): Promise<number> {
   return Number(count);
 }
 
+async function expectVisibleCacheSizeGreaterThan(
+  popup: Page,
+  minimumBytes: number,
+): Promise<void> {
+  await expect(async () => {
+    expect(await readVisibleCacheSizeBytes(popup)).toBeGreaterThan(minimumBytes);
+  }).toPass();
+}
+
+async function expectVisibleCacheSizeAtMost(
+  popup: Page,
+  maximumBytes: number,
+): Promise<void> {
+  await expect(async () => {
+    expect(await readVisibleCacheSizeBytes(popup)).toBeLessThanOrEqual(maximumBytes);
+  }).toPass();
+}
+
+async function readVisibleCacheSizeBytes(popup: Page): Promise<number> {
+  const text = (await popup.locator('[data-cache-size]').textContent())?.trim() ?? '';
+  const match = text.match(/^(\d+(?:\.\d+)?) (B|KB)$/);
+  if (!match) {
+    throw new Error(`Unexpected visible cache size: ${text}`);
+  }
+  const value = Number(match[1]);
+  return match[2] === 'KB' ? Math.round(value * 1024) : value;
+}
+
+async function sendInvalidCacheStoreRequest(
+  popup: Page,
+): Promise<TransitCacheWindowResponse> {
+  return await popup.evaluate(async ({ getType, storeType }) => {
+    const request = {
+      lineIds: ['window-local', 'invalid-corrupt'],
+      lines: [
+        {
+          id: 'window-local',
+          nationalIdentity: 'window-local',
+          operator: 'Window Transit',
+          network: 'Window Test Network',
+          sourceIds: ['window-local-source'],
+          regionalFragments: [
+            {
+              id: 'window-local-fragment',
+              sourceId: 'window-local-source',
+              regionId: 'window-test',
+              geometryId: 'window-local-geometry',
+            },
+          ],
+          mode: 'scheduled-bus',
+          label: 'Window Local',
+          corridor: 'Window test',
+          color: '#d33f49',
+          route: [{ x: 'corrupt', y: 10 }, { x: 22, y: 22 }],
+          stops: [{ id: 'window-local-stop-1', x: 10, y: 10 }],
+        },
+      ],
+      packId: 'retrieval-window-pack',
+      packKeyId: 'fictional-region-variant-test-key-2026-07',
+      packVersion: '2026.07.21',
+      processedLineIds: ['window-local'],
+      processedPointCount: 2,
+      processedTileKeys: ['0:0'],
+      retrievalWindow: {
+        east: 55,
+        north: 0,
+        south: 55,
+        west: 0,
+        tileEast: 2,
+        tileNorth: 0,
+        tileSouth: 2,
+        tileWest: 0,
+        viewportTileEast: 1,
+        viewportTileNorth: 0,
+        viewportTileSouth: 1,
+        viewportTileWest: 0,
+      },
+    };
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: {
+          runtime: {
+            sendMessage(message: unknown): Promise<TransitCacheWindowResponse>;
+          };
+        };
+      }
+    ).chrome;
+    const storeResponse = await chromeApi.runtime.sendMessage({
+      request,
+      type: storeType,
+    });
+    return storeResponse;
+  }, {
+    getType: GET_TRANSIT_CACHE_WINDOW,
+    storeType: STORE_TRANSIT_CACHE_WINDOW,
+  } satisfies {
+    getType: typeof GET_TRANSIT_CACHE_WINDOW;
+    storeType: typeof STORE_TRANSIT_CACHE_WINDOW;
+  });
+}
+
 async function selectTransitLine(name: string): Promise<void> {
   await fixturePage
     .locator('#transitstay-root')
     .getByRole('button', { name: new RegExp(name) })
     .click();
+}
+
+async function emitFixtureMapState({
+  bounds,
+  movement,
+}: {
+  bounds: { east: number; north: number; south: number; west: number };
+  movement: 'idle' | 'moving' | 'settled';
+}): Promise<void> {
+  await fixturePage.evaluate(
+    ({ nextBounds, nextMovement }) => {
+      const map = document.querySelector('[data-property-map]');
+      if (!(map instanceof HTMLElement)) {
+        throw new Error('Fixture property map missing');
+      }
+      const rect = map.getBoundingClientRect();
+      window.dispatchEvent(
+        new CustomEvent('transitstay:property-map-state', {
+          detail: {
+            bounds: nextBounds,
+            zoom: 1,
+            dimensions: { width: rect.width, height: rect.height },
+            movement: nextMovement,
+            alignmentMarkers: [
+              { id: 'fictional-property-a', x: 24, y: 31 },
+              { id: 'fictional-property-b', x: 66, y: 58 },
+            ],
+            mountPoint: { x: rect.left, y: rect.top },
+          },
+        }),
+      );
+    },
+    { nextBounds: bounds, nextMovement: movement },
+  );
 }
 
 async function grantFixtureAccess(): Promise<void> {
