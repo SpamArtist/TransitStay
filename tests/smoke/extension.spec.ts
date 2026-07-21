@@ -28,6 +28,14 @@ import {
 import {
   type ActiveRegionPack,
 } from '../../src/extension-messages';
+import {
+  cacheKey,
+  defaultTransitCacheQuotaBytes,
+  transitCacheDbName,
+  transitCacheEntryStoreName,
+  transitCacheMetaKey,
+  transitCacheMetaStoreName,
+} from '../../src/transit-cache';
 import { buildTransitTileIndex } from '../../src/transit-tile-index';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
@@ -752,29 +760,18 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
   await expect(overlay).toHaveAttribute('data-transitstay-max-svg-updates-per-frame', '1');
 
-  await fixturePage.evaluate(() => {
-    document.documentElement.dataset.transitstayDecodeDelayMs = '100';
-    (
-      window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: number }
-    ).__transitstayDecodeDelayMs = 100;
-  });
-  await emitFixtureMapState({
-    bounds: { north: 0, east: 30, south: 30, west: 0 },
-    movement: 'settled',
-  });
-  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
-  await emitFixtureMapState({
-    bounds: { north: 70, east: 100, south: 100, west: 70 },
-    movement: 'settled',
-  });
+  await Promise.all([
+    emitFixtureMapState({
+      bounds: { north: 0, east: 30, south: 30, west: 0 },
+      movement: 'settled',
+    }),
+    emitFixtureMapState({
+      bounds: { north: 70, east: 100, south: 100, west: 70 },
+      movement: 'settled',
+    }),
+  ]);
   await expect(overlay).toHaveAttribute('data-transitstay-canceled-preparations', /[1-9]/);
   await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
-  await fixturePage.evaluate(() => {
-    delete document.documentElement.dataset.transitstayDecodeDelayMs;
-    delete (
-      window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: number }
-    ).__transitstayDecodeDelayMs;
-  });
 
   await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
   await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
@@ -820,9 +817,6 @@ test('limits Retrieval Window processing to selected tiles on asymmetric regions
   );
 
   const overlay = fixturePage.locator('#transitstay-root');
-  await fixturePage.evaluate(() => {
-    document.documentElement.dataset.transitstayDecodeDelayMs = '1';
-  });
   await emitFixtureMapState({
     bounds: { north: -29, east: 139, south: -11, west: 121 },
     movement: 'settled',
@@ -1015,6 +1009,97 @@ test('reuses persistent transit cache across page restarts and clears it locally
   await popup.close();
 });
 
+test('ignores corrupt persistent transit cache entries and recovers with worker output', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  let overlay = fixturePage.locator('#transitstay-root');
+  const retrievalWindow = {
+    east: 55,
+    north: 0,
+    south: 55,
+    west: 0,
+    tileEast: 2,
+    tileNorth: 0,
+    tileSouth: 2,
+    tileWest: 0,
+    viewportTileEast: 1,
+    viewportTileNorth: 0,
+    viewportTileSouth: 1,
+    viewportTileWest: 0,
+  };
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await writeCorruptTransitCacheEntry(
+    popup,
+    cacheKey({
+      lineIds: ['window-local'],
+      packId: 'retrieval-window-pack',
+      packKeyId: 'test-key',
+      packVersion: '2026.07.21',
+      retrievalWindow,
+    }),
+    retrievalWindow,
+  );
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay).toHaveAttribute('data-transitstay-prep-thread', 'background-cache');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await popup.close();
+});
+
 test('enforces transit cache quota, evicts with second-chance state, and isolates storage failures', async () => {
   const popup = await openPopup();
   await resetRegionPackStorageForTestSetup(popup);
@@ -1199,6 +1284,106 @@ async function readVisibleCacheSizeBytes(popup: Page): Promise<number> {
   }
   const value = Number(match[1]);
   return match[2] === 'KB' ? Math.round(value * 1024) : value;
+}
+
+async function writeCorruptTransitCacheEntry(
+  popup: Page,
+  key: string,
+  retrievalWindow: {
+    tileEast: number;
+    tileNorth: number;
+    tileSouth: number;
+    tileWest: number;
+  },
+): Promise<void> {
+  await popup.evaluate(
+    async ({
+      cacheDbName,
+      entryStoreName,
+      key,
+      metaKey,
+      metaStoreName,
+      quotaBytes,
+      retrievalWindow,
+    }) => {
+      const corruptEntry = {
+        bytes: 512,
+        key,
+        lines: [
+          {
+            id: 'window-local',
+            nationalIdentity: 'window-local',
+            operator: 'Window Transit',
+            network: 'Window Test Network',
+            sourceIds: ['window-local-source'],
+            regionalFragments: [
+              {
+                id: 'window-local-fragment',
+                sourceId: 'window-local-source',
+                regionId: 'window-test',
+                geometryId: 'window-local-geometry',
+              },
+            ],
+            mode: 'scheduled-bus',
+            label: 'Window Local',
+            corridor: 'Window test',
+            color: '#d33f49',
+            route: [{ x: 'corrupt', y: 10 }, { x: 22, y: 22 }],
+            stops: [{ id: 'window-local-stop-1', x: 10, y: 10 }],
+          },
+        ],
+        lineIds: ['window-local'],
+        packId: 'retrieval-window-pack',
+        packKeyId: 'test-key',
+        packVersion: '2026.07.21',
+        processedLineIds: ['window-local'],
+        processedPointCount: 2,
+        processedTileKeys: ['0:0'],
+        referenced: true,
+        ...retrievalWindow,
+      };
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(cacheDbName, 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(entryStoreName)) {
+            db.createObjectStore(entryStoreName, { keyPath: 'key' });
+          }
+          if (!db.objectStoreNames.contains(metaStoreName)) {
+            db.createObjectStore(metaStoreName);
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([entryStoreName, metaStoreName], 'readwrite');
+        tx.objectStore(entryStoreName).put(corruptEntry);
+        tx.objectStore(metaStoreName).put(
+          {
+            cacheBytes: corruptEntry.bytes,
+            cursor: 0,
+            keys: [key],
+            quotaBytes,
+          },
+          metaKey,
+        );
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+      db.close();
+    },
+    {
+      cacheDbName: transitCacheDbName,
+      entryStoreName: transitCacheEntryStoreName,
+      key,
+      metaKey: transitCacheMetaKey,
+      metaStoreName: transitCacheMetaStoreName,
+      quotaBytes: defaultTransitCacheQuotaBytes,
+      retrievalWindow,
+    },
+  );
 }
 
 async function selectTransitLine(name: string): Promise<void> {

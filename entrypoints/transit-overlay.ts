@@ -1171,7 +1171,6 @@ async function decodeSelectedTransitLines(
     activePack.id,
     selectedLineIds,
     retrievalWindow,
-    readDecodeDelay(),
   );
 }
 
@@ -1179,9 +1178,6 @@ async function readCachedTransitWindow(
   selectedLineIds: string[],
   retrievalWindow: RetrievalWindow,
 ): Promise<TransitPreparationResult | undefined> {
-  if (typeof readInjectedDecodeDelay() === 'number') {
-    return;
-  }
   if (selectedLineIds.length === 0) {
     return {
       lines: [],
@@ -1324,10 +1320,8 @@ class TransitPreparationWorkerClient {
     packId: string,
     selectedLineIds: string[],
     retrievalWindow: RetrievalWindow,
-    decodeDelayMs: number,
   ): Promise<TransitPreparationResult> {
     return this.request({
-      decodeDelayMs,
       lineIds: selectedLineIds,
       packId,
       retrievalWindow,
@@ -1354,21 +1348,6 @@ class TransitPreparationWorkerClient {
     }
     this.pending.clear();
   }
-}
-
-function readDecodeDelay(): number {
-  const delay = readInjectedDecodeDelay();
-  return typeof delay === 'number' ? delay : 16;
-}
-
-function readInjectedDecodeDelay(): unknown {
-  const attributeDelay = document.documentElement.dataset.transitstayDecodeDelayMs;
-  if (attributeDelay !== undefined) {
-    return Number(attributeDelay);
-  }
-  return (
-    window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: unknown }
-  ).__transitstayDecodeDelayMs;
 }
 
 function retrievalWindowLabel(retrievalWindow: RetrievalWindow): string {
