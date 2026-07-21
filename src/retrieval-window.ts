@@ -51,11 +51,28 @@ export function clipLinesToRetrievalWindow(
   });
 }
 
+export function clipRouteSegmentsToRetrievalWindow(
+  segments: Array<[Point, Point]>,
+  retrievalWindow: TransitRetrievalWindow,
+): Point[] {
+  const clipped: Point[] = [];
+  for (const [start, end] of segments) {
+    const segment = clipSegmentToRetrievalWindow(start, end, retrievalWindow);
+    if (!segment) {
+      continue;
+    }
+    pushPoint(clipped, segment[0]);
+    pushPoint(clipped, segment[1]);
+  }
+  return clipped;
+}
+
 export function retrievalWindowClippingWorkerSource(): string {
   return [
     pointIsInRetrievalWindow,
     clipLineToRetrievalWindow,
     clipLinesToRetrievalWindow,
+    clipRouteSegmentsToRetrievalWindow,
     clipPolylineToRetrievalWindow,
     clipSegmentToRetrievalWindow,
     pushPoint,

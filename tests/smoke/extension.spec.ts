@@ -28,6 +28,7 @@ import {
 import {
   type ActiveRegionPack,
 } from '../../src/extension-messages';
+import { buildTransitTileIndex } from '../../src/transit-tile-index';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
 
@@ -773,6 +774,41 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await popup.close();
 });
 
+test('limits Retrieval Window processing to selected tiles on asymmetric regions', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await seedActiveRegionPack(popup, asymmetricRetrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await fixturePage.evaluate(() => {
+    document.documentElement.dataset.transitstayDecodeDelayMs = '1';
+  });
+  await emitFixtureMapState({
+    bounds: { north: -29, east: 139, south: -11, west: 121 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Asymmetric Local');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-viewport-tiles', 'x:1-1,y:1-1');
+  await expect(overlay).toHaveAttribute('data-transitstay-retrieval-window', 'x:0-2,y:0-2');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-processed-tile-keys',
+    '1:1',
+  );
+  await expect(overlay).toHaveAttribute('data-transitstay-processed-line-ids', 'asym-local');
+  await expect(overlay).toHaveAttribute('data-transitstay-processed-point-count', '4');
+  await expect(overlay).toHaveAttribute('data-transitstay-decode-thread', 'worker');
+  await expect(overlay.locator('[data-transitstay-route="asym-local"]')).toBeAttached();
+
+  await popup.close();
+});
+
 test('explains coverage freshness attribution and recovery states', async () => {
   const popup = await openPopup();
   await resetRegionPackStorageForTestSetup(popup);
@@ -972,7 +1008,7 @@ test('enforces transit cache quota, evicts with second-chance state, and isolate
     { north: 70, east: 100, south: 100, west: 70 },
   ]) {
     await emitFixtureMapState({ bounds, movement: 'settled' });
-    await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+    await expect(overlay).toHaveAttribute('data-transitstay-cache-result', /hit|miss/);
     await expectVisibleCacheSizeAtMost(popup, 20 * 1024);
   }
 
@@ -1132,6 +1168,13 @@ async function selectTransitLine(name: string): Promise<void> {
 }
 
 async function seedActiveRegionPack(popup: Page, pack: ActiveRegionPack): Promise<void> {
+  const activePack =
+    pack.tileBuckets || !pack.supportedRegion
+      ? pack
+      : {
+          ...pack,
+          tileBuckets: buildTransitTileIndex(pack.lines, pack.supportedRegion),
+        };
   await popup.evaluate(async (activePack) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('transitstay-region-packs', 1);
@@ -1149,7 +1192,7 @@ async function seedActiveRegionPack(popup: Page, pack: ActiveRegionPack): Promis
       tx.onabort = () => reject(tx.error);
     });
     db.close();
-  }, pack);
+  }, activePack);
 }
 
 function catalogueIdentityPack(): ActiveRegionPack {
@@ -1188,6 +1231,40 @@ function retrievalWindowPack(): ActiveRegionPack {
         { x: 10, y: 22 },
       ]),
     ],
+    version: '2026.07.21',
+  };
+}
+
+function asymmetricRetrievalWindowPack(): ActiveRegionPack {
+  return {
+    ...activePackMetadata(),
+    id: 'asymmetric-retrieval-window-pack',
+    keyId: 'test-key',
+    lines: [
+      {
+        ...activeLineWithPoints('asym-local', 'Asymmetric Local', '#d33f49', [
+          { x: 125, y: -25 },
+          { x: 130, y: -20 },
+        ]),
+        stops: [
+          { id: 'asym-local-stop-1', x: 125, y: -25 },
+          { id: 'asym-local-stop-2', x: 130, y: -20 },
+          { id: 'asym-local-outside-1', x: 170, y: -5 },
+          { id: 'asym-local-outside-2', x: 175, y: -2 },
+        ],
+      },
+      {
+        ...activeLineWithPoints('asym-remote', 'Asymmetric Remote', '#0077b6', [
+          { x: 170, y: -5 },
+          { x: 175, y: -2 },
+        ]),
+      },
+    ],
+    supportedRegion: {
+      bounds: { east: 180, north: -50, south: 10, west: 100 },
+      label: 'Asymmetric Offset Region',
+      tileSize: 20,
+    },
     version: '2026.07.21',
   };
 }

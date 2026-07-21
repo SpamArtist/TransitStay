@@ -13,11 +13,12 @@ import {
   type TransitStayMessage,
 } from '../src/extension-messages';
 import {
-  clipLinesToRetrievalWindow,
-  lineHasPointInRetrievalWindow,
   pointIsInRetrievalWindow,
-  retrievalWindowClippingWorkerSource,
 } from '../src/retrieval-window';
+import {
+  buildTransitTileIndex,
+  selectTransitLinesFromTileBuckets,
+} from '../src/transit-tile-index';
 
 const rootId = 'transitstay-root';
 const fixtureSelector =
@@ -91,6 +92,9 @@ interface PreparedTransitOverlay {
   decodeLineIds: string[];
   featureLineIds: string[];
   html: string;
+  processedLineIds: string[];
+  processedPointCount: number;
+  processedTileKeys: string[];
   retrievalWindow: RetrievalWindow;
   usedWorker: boolean;
 }
@@ -688,6 +692,7 @@ class TransitOverlayRenderer {
   private latestState: PropertyMapState | undefined;
   private pendingOverlay: PreparedTransitOverlay | undefined;
   private isTornDown = false;
+  private readonly tileBuckets: NonNullable<ActiveRegionPack['tileBuckets']>;
 
   constructor(
     private readonly root: HTMLElement,
@@ -695,7 +700,11 @@ class TransitOverlayRenderer {
     private readonly selection: TransitSelectionController,
     private readonly status: HTMLElement,
     private readonly activePack: ActiveRegionPack,
-  ) {}
+  ) {
+    this.tileBuckets =
+      activePack.tileBuckets ??
+      buildTransitTileIndex(activePack.lines, supportedRegionForPack(activePack));
+  }
 
   renderSettled(state: PropertyMapState): void {
     this.latestState = state;
@@ -736,18 +745,22 @@ class TransitOverlayRenderer {
     renderPackStatus(this.root, this.status, this.activePack);
     const requestId = ++this.latestRequestId;
     const retrievalWindow = calculateRetrievalWindow(state, this.activePack);
-    const selectedLines = this.selection.selectedLines();
+    const selectedLineIds = this.selection.selectedIds();
     this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
       retrievalWindow,
     );
     this.root.dataset.transitstayViewportTiles = viewportTileLabel(
       retrievalWindow,
     );
-    this.root.dataset.transitstayRequestedLineIds = selectedLines
-      .map((line) => line.id)
-      .join(',');
+    this.root.dataset.transitstayRequestedLineIds = selectedLineIds.join(',');
 
-    void prepareTransitOverlay(selectedLines, state, retrievalWindow).then(
+    void prepareTransitOverlay(
+      this.activePack,
+      this.tileBuckets,
+      selectedLineIds,
+      state,
+      retrievalWindow,
+    ).then(
       (preparedOverlay) => {
         if (this.isTornDown || requestId !== this.latestRequestId) {
           this.root.dataset.transitstayCanceledPreparations = String(
@@ -806,6 +819,13 @@ class TransitOverlayRenderer {
       preparedOverlay.decodeLineIds.join(',');
     this.root.dataset.transitstayFeatureLineIds =
       preparedOverlay.featureLineIds.join(',');
+    this.root.dataset.transitstayProcessedLineIds =
+      preparedOverlay.processedLineIds.join(',');
+    this.root.dataset.transitstayProcessedPointCount = String(
+      preparedOverlay.processedPointCount,
+    );
+    this.root.dataset.transitstayProcessedTileKeys =
+      preparedOverlay.processedTileKeys.join(',');
     this.root.dataset.transitstayDecodeThread = preparedOverlay.usedWorker
       ? 'worker'
       : 'fallback';
@@ -993,33 +1013,30 @@ function calculateRetrievalWindow(
   pack: ActiveRegionPack,
 ): RetrievalWindow {
   const region = supportedRegionForPack(pack);
-  const retrievalWorldMin = region.bounds.west;
-  const retrievalWorldMax = region.bounds.east;
-  const retrievalTileSize = region.tileSize;
-  const tileMax = Math.floor(
-    (retrievalWorldMax - retrievalWorldMin - retrievalBoundaryEpsilon) /
-      retrievalTileSize,
-  );
-  const viewportTileWest = clampTile(state.bounds.west, region);
+  const xTileMax = maxTile('x', region);
+  const yTileMax = maxTile('y', region);
+  const viewportTileWest = clampTile(state.bounds.west, 'x', region);
   const viewportTileEast = clampTile(
     state.bounds.east - retrievalBoundaryEpsilon,
+    'x',
     region,
   );
-  const viewportTileNorth = clampTile(state.bounds.north, region);
+  const viewportTileNorth = clampTile(state.bounds.north, 'y', region);
   const viewportTileSouth = clampTile(
     state.bounds.south - retrievalBoundaryEpsilon,
+    'y',
     region,
   );
   const tileWest = Math.max(0, viewportTileWest - 1);
-  const tileEast = Math.min(tileMax, viewportTileEast + 1);
+  const tileEast = Math.min(xTileMax, viewportTileEast + 1);
   const tileNorth = Math.max(0, viewportTileNorth - 1);
-  const tileSouth = Math.min(tileMax, viewportTileSouth + 1);
+  const tileSouth = Math.min(yTileMax, viewportTileSouth + 1);
 
   return {
-    east: tileBoundary(tileEast + 1, region),
-    north: tileBoundary(tileNorth, region),
-    south: tileBoundary(tileSouth + 1, region),
-    west: tileBoundary(tileWest, region),
+    east: tileBoundary(tileEast + 1, 'x', region),
+    north: tileBoundary(tileNorth, 'y', region),
+    south: tileBoundary(tileSouth + 1, 'y', region),
+    west: tileBoundary(tileWest, 'x', region),
     tileEast,
     tileNorth,
     tileSouth,
@@ -1033,24 +1050,34 @@ function calculateRetrievalWindow(
 
 function clampTile(
   value: number,
+  axis: 'x' | 'y',
   region: NonNullable<ActiveRegionPack['supportedRegion']>,
 ): number {
-  const retrievalWorldMin = region.bounds.west;
-  const retrievalWorldMax = region.bounds.east;
+  const retrievalWorldMin = axis === 'x' ? region.bounds.west : region.bounds.north;
   const retrievalTileSize = region.tileSize;
   const rawTile = Math.floor((value - retrievalWorldMin) / retrievalTileSize);
-  const tileMax = Math.floor(
-    (retrievalWorldMax - retrievalWorldMin - retrievalBoundaryEpsilon) /
-      retrievalTileSize,
-  );
+  const tileMax = maxTile(axis, region);
   return Math.min(tileMax, Math.max(0, rawTile));
 }
 
 function tileBoundary(
   tile: number,
+  axis: 'x' | 'y',
   region: NonNullable<ActiveRegionPack['supportedRegion']>,
 ): number {
-  return region.bounds.west + tile * region.tileSize;
+  return (
+    (axis === 'x' ? region.bounds.west : region.bounds.north) +
+    tile * region.tileSize
+  );
+}
+
+function maxTile(
+  axis: 'x' | 'y',
+  region: NonNullable<ActiveRegionPack['supportedRegion']>,
+): number {
+  const min = axis === 'x' ? region.bounds.west : region.bounds.north;
+  const max = axis === 'x' ? region.bounds.east : region.bounds.south;
+  return Math.floor((max - min - retrievalBoundaryEpsilon) / region.tileSize);
 }
 
 function supportedRegionForPack(
@@ -1066,69 +1093,91 @@ function supportedRegionForPack(
 }
 
 async function prepareTransitOverlay(
-  selectedLines: ActiveTransitLine[],
+  activePack: ActiveRegionPack,
+  tileBuckets: NonNullable<ActiveRegionPack['tileBuckets']>,
+  selectedLineIds: string[],
   state: PropertyMapState,
   retrievalWindow: RetrievalWindow,
 ): Promise<PreparedTransitOverlay> {
-  const decodeLines = await decodeSelectedTransitLines(
-    selectedLines,
+  const decodeResult = await decodeSelectedTransitLines(
+    activePack,
+    tileBuckets,
+    selectedLineIds,
     retrievalWindow,
   );
-  const renderedLines = decodeLines.flatMap((line) =>
+  const renderedLines = decodeResult.lines.flatMap((line) =>
     renderTransitLine(line, state, retrievalWindow),
   );
 
   return {
-    decodeLineIds: decodeLines.map((line) => line.id),
+    decodeLineIds: decodeResult.lines.map((line) => line.id),
     featureLineIds: renderedLines.map(({ lineId }) => lineId),
     html: renderedLines.map(({ html }) => html).join(''),
+    processedLineIds: decodeResult.processedLineIds,
+    processedPointCount: decodeResult.processedPointCount,
+    processedTileKeys: decodeResult.processedTileKeys,
     retrievalWindow,
-    usedWorker: decodeLines.usedWorker,
+    usedWorker: decodeResult.usedWorker,
   };
 }
 
 async function decodeSelectedTransitLines(
-  selectedLines: ActiveTransitLine[],
+  activePack: ActiveRegionPack,
+  tileBuckets: NonNullable<ActiveRegionPack['tileBuckets']>,
+  selectedLineIds: string[],
   retrievalWindow: RetrievalWindow,
-): Promise<ActiveTransitLine[] & { usedWorker: boolean }> {
-  const cachedLines = await readCachedTransitWindow(selectedLines, retrievalWindow);
+): Promise<{
+  lines: ActiveTransitLine[];
+  processedLineIds: string[];
+  processedPointCount: number;
+  processedTileKeys: string[];
+  usedWorker: boolean;
+}> {
+  const cachedLines = await readCachedTransitWindow(selectedLineIds, retrievalWindow);
   if (cachedLines) {
-    return Object.assign(cachedLines.lines, { usedWorker: true });
+    return {
+      lines: cachedLines.lines,
+      processedLineIds: cachedLines.lines.map((line) => line.id).sort(),
+      processedPointCount: cachedLines.lines.reduce(
+        (count, line) => count + line.route.length + line.stops.length,
+        0,
+      ),
+      processedTileKeys: tileKeysForPreparedWindow(retrievalWindow),
+      usedWorker: true,
+    };
   }
 
   const decodeDelayMs = readDecodeDelay();
+  const selection = selectTransitLinesFromTileBuckets(
+    activePack.lines,
+    tileBuckets,
+    retrievalWindow,
+    selectedLineIds,
+  );
   try {
-    return await decodeSelectedTransitLinesInWorker(
-      selectedLines,
-      retrievalWindow,
+    const lines = await decodeSelectedTransitLinesInWorker(
+      selection.lines,
       decodeDelayMs,
     );
+    return { ...selection, lines, usedWorker: true };
   } catch {
     const decodedLines = await new Promise<ActiveTransitLine[]>((resolve) => {
       window.setTimeout(() => {
-        resolve(
-          selectedLines.filter((line) =>
-            lineHasPointInRetrievalWindow(line, retrievalWindow),
-          ).flatMap((line) => {
-            const clipped = clipLinesToRetrievalWindow([line], retrievalWindow)[0];
-            return clipped ? [clipped] : [];
-          }),
-        );
+        resolve(selection.lines);
       }, decodeDelayMs);
     });
-    return Object.assign(decodedLines, { usedWorker: false });
+    return { ...selection, lines: decodedLines, usedWorker: false };
   }
 }
 
 async function readCachedTransitWindow(
-  selectedLines: ActiveTransitLine[],
+  selectedLineIds: string[],
   retrievalWindow: RetrievalWindow,
 ): Promise<TransitCacheWindowResponse | undefined> {
   if (typeof readInjectedDecodeDelay() === 'number') {
     return;
   }
-  const firstLine = selectedLines[0];
-  if (!firstLine) {
+  if (selectedLineIds.length === 0) {
     return { hit: true, lines: [] };
   }
   const root = document.getElementById(rootId);
@@ -1145,7 +1194,7 @@ async function readCachedTransitWindow(
       TransitCacheWindowResponse
     >({
       request: {
-        lineIds: selectedLines.map((line) => line.id),
+        lineIds: selectedLineIds,
         packId,
         packKeyId,
         packVersion,
@@ -1162,16 +1211,14 @@ async function readCachedTransitWindow(
 }
 
 async function decodeSelectedTransitLinesInWorker(
-  selectedLines: ActiveTransitLine[],
-  retrievalWindow: RetrievalWindow,
+  selectedWindowLines: ActiveTransitLine[],
   decodeDelayMs: number,
-): Promise<ActiveTransitLine[] & { usedWorker: boolean }> {
+): Promise<ActiveTransitLine[]> {
   const workerScript = `
-    ${retrievalWindowClippingWorkerSource()}
     self.onmessage = (event) => {
-      const { selectedLines, retrievalWindow, decodeDelayMs } = event.data;
+      const { selectedWindowLines, decodeDelayMs } = event.data;
       setTimeout(() => {
-        self.postMessage(clipLinesToRetrievalWindow(selectedLines, retrievalWindow));
+        self.postMessage(selectedWindowLines);
       }, decodeDelayMs);
     };
   `;
@@ -1182,15 +1229,25 @@ async function decodeSelectedTransitLinesInWorker(
   try {
     return await new Promise((resolve, reject) => {
       worker.onmessage = (event: MessageEvent<ActiveTransitLine[]>) => {
-        resolve(Object.assign(event.data, { usedWorker: true }));
+        resolve(event.data);
       };
       worker.onerror = () => reject(new Error('Transit feature worker failed'));
-      worker.postMessage({ decodeDelayMs, retrievalWindow, selectedLines });
+      worker.postMessage({ decodeDelayMs, selectedWindowLines });
     });
   } finally {
     worker.terminate();
     URL.revokeObjectURL(workerUrl);
   }
+}
+
+function tileKeysForPreparedWindow(retrievalWindow: RetrievalWindow): string[] {
+  const keys: string[] = [];
+  for (let tileY = retrievalWindow.tileNorth; tileY <= retrievalWindow.tileSouth; tileY += 1) {
+    for (let tileX = retrievalWindow.tileWest; tileX <= retrievalWindow.tileEast; tileX += 1) {
+      keys.push(`${tileX}:${tileY}`);
+    }
+  }
+  return keys.sort();
 }
 
 function readDecodeDelay(): number {
@@ -1262,6 +1319,12 @@ class TransitSelectionController extends EventTarget {
 
   selectedLines(): ActiveTransitLine[] {
     return this.lines.filter((line) => this.selectedLineIds.has(line.id));
+  }
+
+  selectedIds(): string[] {
+    return this.lines
+      .flatMap((line) => (this.selectedLineIds.has(line.id) ? [line.id] : []))
+      .sort();
   }
 
   private readonly handleModeChange = (event: Event): void => {
@@ -1693,7 +1756,10 @@ function renderTransitLine(
   state: PropertyMapState,
   retrievalWindow: RetrievalWindow,
 ): Array<{ html: string; lineId: string }> {
-  if (!lineHasPointInRetrievalWindow(line, retrievalWindow)) {
+  if (
+    !line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) &&
+    !line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
+  ) {
     return [];
   }
 

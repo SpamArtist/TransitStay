@@ -5,7 +5,7 @@ import type {
   TransitCacheWindowRequest,
   TransitCacheWindowResponse,
 } from './extension-messages';
-import { clipLinesToRetrievalWindow } from './retrieval-window';
+import { selectTransitLinesFromTileBuckets } from './transit-tile-index';
 
 export const transitCacheDbName = 'transitstay-persistent-transit-cache';
 export const transitCacheEntryStoreName = 'transit-artifacts';
@@ -71,10 +71,13 @@ export async function readOrCreateTransitCacheWindow(
       return { hit: true, lines: cached.lines };
     }
 
-    const lines = clipLinesToRetrievalWindow(
-      filterRequestedLines(activePack.lines, request.lineIds),
+    const selection = selectTransitLinesFromTileBuckets(
+      activePack.lines,
+      activePack.tileBuckets,
       request.retrievalWindow,
+      request.lineIds,
     );
+    const lines = selection.lines;
     await writeEntry(db, buildEntry(request, lines));
     return { hit: false, lines };
   } finally {
@@ -288,14 +291,6 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
 
 function measuredBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
-}
-
-function filterRequestedLines(
-  lines: ActiveTransitLine[],
-  lineIds: string[],
-): ActiveTransitLine[] {
-  const requested = new Set(selectedLineIds(lineIds));
-  return lines.filter((line) => requested.has(line.id));
 }
 
 function selectedLineIds(lineIds: string[]): string[] {
