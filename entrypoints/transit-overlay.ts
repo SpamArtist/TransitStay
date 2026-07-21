@@ -833,7 +833,7 @@ class TransitSelectionController extends EventTarget {
             <span class="swatch" style="background:${line.color}"></span>
             <span>
               <span class="line-main">${line.label}</span>
-              <span class="line-sub">${modeLabel(line.mode)} - ${line.corridor}</span>
+              <span class="line-sub">${lineQualifier(line)}</span>
             </span>
             <span class="line-state">${selected ? 'Selected' : 'Select'}</span>
           </button>
@@ -844,7 +844,7 @@ class TransitSelectionController extends EventTarget {
     this.selectedList.textContent =
       selectedLines.length === 0
         ? 'None selected'
-        : selectedLines.map((line) => line.label).join(', ');
+        : selectedLines.map((line) => lineDisplayName(line)).join(', ');
     this.root.dataset.transitstaySelectionCount = String(selectedLines.length);
   }
 }
@@ -1211,4 +1211,12 @@ function pointIsInBounds(
 
 function modeLabel(mode: TransitMode): string {
   return transitModes.find(({ id }) => id === mode)?.label ?? mode;
+}
+
+function lineQualifier(line: ActiveTransitLine): string {
+  return `${modeLabel(line.mode)} - ${line.operator} - ${line.network} - ${line.corridor}`;
+}
+
+function lineDisplayName(line: ActiveTransitLine): string {
+  return `${line.label} (${line.operator}, ${line.corridor})`;
 }

@@ -46,13 +46,25 @@ interface PackFile {
 interface TransitCatalogue {
   schemaVersion: number;
   packId: string;
-  lines: Array<{
+  lines: TransitCatalogueLine[];
+}
+
+interface TransitCatalogueLine {
+  id: string;
+  nationalIdentity: string;
+  operator: string;
+  network: string;
+  sourceIds: string[];
+  regionalFragments: Array<{
     id: string;
-    mode: TransitMode;
-    label: string;
-    corridor: string;
-    color: string;
+    sourceId: string;
+    regionId: string;
+    geometryId: string;
   }>;
+  mode: TransitMode;
+  label: string;
+  corridor: string;
+  color: string;
 }
 
 interface TileFeature {
@@ -107,7 +119,7 @@ export async function installRegionPackFromManifestUrl(
     fetchPackFile(baseUrl, manifest.files.stops, manifest.byteLimits.tile),
   ]);
 
-  const catalogue = parseCatalogue(
+  const catalogue = parseTransitCatalogue(
     new TextDecoder().decode(catalogueBytes),
     manifest.packId,
   );
@@ -286,9 +298,13 @@ async function fetchBytes(url: string, limit: number): Promise<Uint8Array> {
   return bytes;
 }
 
-function parseCatalogue(text: string, packId: string): TransitCatalogue {
+export function parseTransitCatalogue(text: string, packId: string): TransitCatalogue {
   const candidate = parseJsonRecord(text, 'catalogue-schema');
-  const catalogue = candidate as unknown as TransitCatalogue;
+  const catalogue = candidate as unknown as {
+    schemaVersion: number;
+    packId: string;
+    lines: unknown[];
+  };
   if (
     catalogue.schemaVersion !== supportedCatalogueSchemaVersion ||
     catalogue.packId !== packId ||
@@ -299,21 +315,32 @@ function parseCatalogue(text: string, packId: string): TransitCatalogue {
     throw new RegionPackError('catalogue-schema');
   }
 
-  const seen = new Set<string>();
-  for (const line of catalogue.lines) {
+  const lines = catalogue.lines.map(normalizeCatalogueLine);
+  const seenIdentities = new Set<string>();
+  const publicKeys = new Map<string, Set<string>>();
+  const tileIds = new Set<string>();
+  for (const line of lines) {
     if (
-      !isNonEmptyString(line.id) ||
-      seen.has(line.id) ||
-      !transitModes.includes(line.mode) ||
-      !isNonEmptyString(line.label) ||
-      !isNonEmptyString(line.corridor) ||
-      !/^#[0-9a-fA-F]{6}$/.test(line.color)
+      seenIdentities.has(line.nationalIdentity) ||
+      line.regionalFragments.some((fragment) => tileIds.has(fragment.id))
     ) {
       throw new RegionPackError('catalogue-schema');
     }
-    seen.add(line.id);
+    seenIdentities.add(line.nationalIdentity);
+    for (const fragment of line.regionalFragments) {
+      tileIds.add(fragment.id);
+    }
+
+    const publicKey = `${line.mode}\n${line.label}`;
+    const qualifier = `${line.operator}\n${line.network}\n${line.corridor}`;
+    const existingQualifiers = publicKeys.get(publicKey) ?? new Set<string>();
+    if (existingQualifiers.has(qualifier)) {
+      throw new RegionPackError('catalogue-schema');
+    }
+    existingQualifiers.add(qualifier);
+    publicKeys.set(publicKey, existingQualifiers);
   }
-  return catalogue;
+  return { schemaVersion: catalogue.schemaVersion, packId, lines };
 }
 
 function buildActivePack(
@@ -322,7 +349,13 @@ function buildActivePack(
   routeFeatures: TileFeature[],
   stopFeatures: TileFeature[],
 ): ActiveRegionPack {
-  const routesByLine = new Map(routeFeatures.map((feature) => [feature.lineId, feature.geometry]));
+  const routesByLine = new Map<string, Array<{ x: number; y: number }>>();
+  for (const feature of routeFeatures) {
+    routesByLine.set(feature.lineId, [
+      ...(routesByLine.get(feature.lineId) ?? []),
+      ...feature.geometry,
+    ]);
+  }
   const stopsByLine = new Map<string, Array<{ id: string; x: number; y: number }>>();
   for (const feature of stopFeatures) {
     if (!feature.stopId || feature.geometry.length !== 1) {
@@ -338,8 +371,12 @@ function buildActivePack(
   }
 
   const lines: ActiveTransitLine[] = catalogue.lines.map((line) => {
-    const route = routesByLine.get(line.id);
-    const stops = stopsByLine.get(line.id);
+    const route = line.regionalFragments.flatMap(
+      (fragment) => routesByLine.get(fragment.id) ?? [],
+    );
+    const stops = line.regionalFragments.flatMap(
+      (fragment) => stopsByLine.get(fragment.id) ?? [],
+    );
     if (!route || route.length < 2 || !stops || stops.length === 0) {
       throw new RegionPackError('tile-schema');
     }
@@ -480,7 +517,11 @@ function assertKnownLineIds(
   routeFeatures: TileFeature[],
   stopFeatures: TileFeature[],
 ): void {
-  const catalogueIds = new Set(catalogue.lines.map((line) => line.id));
+  const catalogueIds = new Set(
+    catalogue.lines.flatMap((line) =>
+      line.regionalFragments.map((fragment) => fragment.id),
+    ),
+  );
   const routeIds = new Set<string>();
   const stopIds = new Set<string>();
 
@@ -503,10 +544,109 @@ function assertKnownLineIds(
   }
 
   for (const line of catalogue.lines) {
-    if (!routeIds.has(line.id)) {
+    if (!line.regionalFragments.some((fragment) => routeIds.has(fragment.id))) {
       throw new RegionPackError('tile-schema');
     }
   }
+}
+
+function normalizeCatalogueLine(candidate: unknown): TransitCatalogueLine {
+  const line = readRecord(candidate);
+  if (!line) {
+    throw new RegionPackError('catalogue-schema');
+  }
+
+  const id = isNonEmptyString(line.id) ? line.id : undefined;
+  const nationalIdentity = isNonEmptyString(line.nationalIdentity)
+    ? line.nationalIdentity
+    : id;
+  const operator = isNonEmptyString(line.operator)
+    ? line.operator
+    : 'Fictional Transit Authority';
+  const network = isNonEmptyString(line.network)
+    ? line.network
+    : 'Fictional Northstar Network';
+  const sourceIds = readStringArray(line.sourceIds) ?? (id ? [id] : []);
+  const regionalFragments = readRegionalFragments(line.regionalFragments, id ?? '');
+  const mode = line.mode as TransitMode;
+  const label = line.label;
+  const corridor = line.corridor;
+  const color = line.color;
+
+  if (
+    !isNonEmptyString(id) ||
+    !isNonEmptyString(nationalIdentity) ||
+    !isNonEmptyString(operator) ||
+    !isNonEmptyString(network) ||
+    sourceIds.length === 0 ||
+    regionalFragments.length === 0 ||
+    !transitModes.includes(mode) ||
+    !isNonEmptyString(label) ||
+    !isNonEmptyString(corridor) ||
+    typeof color !== 'string' ||
+    !/^#[0-9a-fA-F]{6}$/.test(color)
+  ) {
+    throw new RegionPackError('catalogue-schema');
+  }
+
+  return {
+    id,
+    nationalIdentity,
+    operator,
+    network,
+    sourceIds,
+    regionalFragments,
+    mode,
+    label,
+    corridor,
+    color,
+  };
+}
+
+function readStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return;
+  }
+  return value.every(isNonEmptyString) ? value : undefined;
+}
+
+function readRegionalFragments(
+  value: unknown,
+  fallbackId: string,
+): TransitCatalogueLine['regionalFragments'] {
+  if (value === undefined) {
+    return [
+      {
+        id: fallbackId,
+        sourceId: fallbackId,
+        regionId: 'fictional-northstar',
+        geometryId: fallbackId,
+      },
+    ];
+  }
+
+  if (!Array.isArray(value)) {
+    throw new RegionPackError('catalogue-schema');
+  }
+
+  return value.map((fragment) => {
+    const record = readRecord(fragment);
+    if (
+      !record ||
+      !isNonEmptyString(record.id) ||
+      !isNonEmptyString(record.sourceId) ||
+      !isNonEmptyString(record.regionId) ||
+      !isNonEmptyString(record.geometryId)
+    ) {
+      throw new RegionPackError('catalogue-schema');
+    }
+    return {
+      id: record.id,
+      sourceId: record.sourceId,
+      regionId: record.regionId,
+      geometryId: record.geometryId,
+    };
+  });
 }
 
 function decodeMvtLayer(

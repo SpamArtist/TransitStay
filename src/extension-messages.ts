@@ -38,6 +38,16 @@ export type TransitMode =
 
 export interface ActiveTransitLine {
   id: string;
+  nationalIdentity: string;
+  operator: string;
+  network: string;
+  sourceIds: string[];
+  regionalFragments: Array<{
+    id: string;
+    sourceId: string;
+    regionId: string;
+    geometryId: string;
+  }>;
   mode: TransitMode;
   label: string;
   corridor: string;
