@@ -17,7 +17,7 @@ main {
 
 h1 {
   font-size: 1.5rem;
-  letter-spacing: -0.03em;
+  letter-spacing: 0;
   margin: 0.15rem 0 0.5rem;
 }
 
@@ -65,4 +65,32 @@ button:disabled {
   color: #486581;
   font-size: 0.78rem;
   min-height: 2.25rem;
+}
+
+.cache {
+  align-items: center;
+  border: 1px solid #d9e2ec;
+  border-radius: 0.5rem;
+  display: flex;
+  gap: 0.75rem;
+  justify-content: space-between;
+  margin: 0 0 0.85rem;
+  padding: 0.75rem;
+}
+
+.cache button {
+  flex: 0 0 auto;
+}
+
+.cache-label {
+  color: #486581;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.cache-size {
+  color: #102a43;
+  font-size: 0.95rem;
+  font-weight: 700;
 }

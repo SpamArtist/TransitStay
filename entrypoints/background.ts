@@ -3,12 +3,19 @@ import {
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_REGION_PACK_MANIFEST_URL,
   GET_ACTIVE_REGION_PACK,
+  CLEAR_TRANSIT_CACHE,
   FICTIONAL_FIXTURE_ORIGIN,
+  GET_TRANSIT_CACHE_STATUS,
+  GET_TRANSIT_CACHE_WINDOW,
   GET_TRANSIT_OVERLAY_STATUS,
   IMMOBILIENSCOUT24_ORIGIN,
+  SET_TRANSIT_CACHE_QUOTA_FOR_TEST,
   isTransitStayMessage,
   type ActiveRegionPack,
   type ActivationResult,
+  type TransitCacheStatus,
+  type TransitCacheWindowResponse,
+  type TransitRetrievalWindow,
   type TransitOverlayStatus,
   type TransitStayMessage,
   type TransitStayTarget,
@@ -17,6 +24,12 @@ import {
   installRegionPackFromManifestUrl,
   readActiveRegionPack,
 } from '../src/region-pack';
+import {
+  clearTransitCache,
+  readOrCreateTransitCacheWindow,
+  readTransitCacheStatus,
+  setTransitCacheQuotaForTest,
+} from '../src/transit-cache';
 
 const contentScriptPath = '/transit-overlay.js';
 
@@ -31,7 +44,11 @@ export default defineBackground(() => {
       message: unknown,
       sender: Browser.runtime.MessageSender,
     ): Promise<
-      ActivationResult | ActiveRegionPack | undefined
+      | ActivationResult
+      | ActiveRegionPack
+      | TransitCacheStatus
+      | TransitCacheWindowResponse
+      | undefined
     > | undefined => {
       if (!isTransitStayMessage(message)) {
         return;
@@ -48,9 +65,92 @@ export default defineBackground(() => {
       if (message.type === GET_ACTIVE_REGION_PACK && sender.id === browser.runtime.id) {
         return readActiveRegionPack();
       }
+
+      if (message.type === GET_TRANSIT_CACHE_STATUS && isExtensionPageSender(sender)) {
+        return safeReadTransitCacheStatus();
+      }
+
+      if (message.type === CLEAR_TRANSIT_CACHE && isExtensionPageSender(sender)) {
+        return clearTransitCache();
+      }
+
+      if (
+        message.type === SET_TRANSIT_CACHE_QUOTA_FOR_TEST &&
+        isExtensionPageSender(sender)
+      ) {
+        return setTransitCacheQuotaForTest(message.quotaBytes);
+      }
+
+      if (message.type === GET_TRANSIT_CACHE_WINDOW) {
+        return getTransitCacheWindow(message);
+      }
     },
   );
 });
+
+function isExtensionPageSender(sender: Browser.runtime.MessageSender): boolean {
+  return (
+    sender.id === browser.runtime.id &&
+    sender.url?.startsWith(`chrome-extension://${browser.runtime.id}/`) === true
+  );
+}
+
+async function getTransitCacheWindow(
+  message: Extract<TransitStayMessage, { type: typeof GET_TRANSIT_CACHE_WINDOW }>,
+): Promise<TransitCacheWindowResponse> {
+  const activePack = await safeReadActiveRegionPack();
+  if (
+    !activePack ||
+    activePack.id !== message.request.packId ||
+    activePack.version !== message.request.packVersion ||
+    activePack.keyId !== message.request.packKeyId
+  ) {
+    return { hit: false, lines: [] };
+  }
+
+  try {
+    return await readOrCreateTransitCacheWindow(activePack, message.request);
+  } catch {
+    return {
+      hit: false,
+      lines: activePack.lines.filter(
+        (line) =>
+          message.request.lineIds.includes(line.id) &&
+          lineHasPointInRetrievalWindow(line, message.request.retrievalWindow),
+      ),
+    };
+  }
+}
+
+async function safeReadTransitCacheStatus(): Promise<TransitCacheStatus> {
+  try {
+    return await readTransitCacheStatus();
+  } catch {
+    return { quotaBytes: 0, sizeBytes: 0 };
+  }
+}
+
+function lineHasPointInRetrievalWindow(
+  line: ActiveRegionPack['lines'][number],
+  retrievalWindow: TransitRetrievalWindow,
+): boolean {
+  return (
+    line.route.some((point) => pointIsInRetrievalWindow(point, retrievalWindow)) ||
+    line.stops.some((point) => pointIsInRetrievalWindow(point, retrievalWindow))
+  );
+}
+
+function pointIsInRetrievalWindow(
+  point: ActiveRegionPack['lines'][number]['route'][number],
+  retrievalWindow: TransitRetrievalWindow,
+): boolean {
+  return (
+    point.x >= retrievalWindow.west &&
+    point.x <= retrievalWindow.east &&
+    point.y >= retrievalWindow.north &&
+    point.y <= retrievalWindow.south
+  );
+}
 
 async function activateOnTargetTabs(
   target: TransitStayTarget,

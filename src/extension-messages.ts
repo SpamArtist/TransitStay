@@ -11,6 +11,11 @@ export const ACTIVATE_TRANSIT_OVERLAY = 'transitstay:activate' as const;
 export const DEACTIVATE_TRANSIT_OVERLAY = 'transitstay:deactivate' as const;
 export const GET_TRANSIT_OVERLAY_STATUS = 'transitstay:status' as const;
 export const GET_ACTIVE_REGION_PACK = 'transitstay:region-pack:get-active' as const;
+export const GET_TRANSIT_CACHE_STATUS = 'transitstay:cache:status' as const;
+export const CLEAR_TRANSIT_CACHE = 'transitstay:cache:clear' as const;
+export const GET_TRANSIT_CACHE_WINDOW = 'transitstay:cache:get-window' as const;
+export const SET_TRANSIT_CACHE_QUOTA_FOR_TEST =
+  'transitstay:cache:set-quota-for-test' as const;
 
 export type TransitStayTarget = 'fixture' | 'immobilienscout24';
 
@@ -18,7 +23,11 @@ export type TransitStayMessage =
   | { type: typeof ACTIVATE_TRANSIT_OVERLAY; target?: TransitStayTarget }
   | { type: typeof DEACTIVATE_TRANSIT_OVERLAY; target?: TransitStayTarget }
   | { type: typeof GET_TRANSIT_OVERLAY_STATUS }
-  | { type: typeof GET_ACTIVE_REGION_PACK };
+  | { type: typeof GET_ACTIVE_REGION_PACK }
+  | { type: typeof GET_TRANSIT_CACHE_STATUS }
+  | { type: typeof CLEAR_TRANSIT_CACHE }
+  | { type: typeof GET_TRANSIT_CACHE_WINDOW; request: TransitCacheWindowRequest }
+  | { type: typeof SET_TRANSIT_CACHE_QUOTA_FOR_TEST; quotaBytes: number };
 
 export interface ActivationResult {
   activatedTabs: number;
@@ -26,6 +35,39 @@ export interface ActivationResult {
 
 export interface TransitOverlayStatus {
   mounted: boolean;
+}
+
+export interface TransitCacheStatus {
+  quotaBytes: number;
+  sizeBytes: number;
+}
+
+export interface TransitCacheWindowRequest {
+  packId: string;
+  packVersion: string;
+  packKeyId: string;
+  lineIds: string[];
+  retrievalWindow: TransitRetrievalWindow;
+}
+
+export interface TransitCacheWindowResponse {
+  hit: boolean;
+  lines: ActiveTransitLine[];
+}
+
+export interface TransitRetrievalWindow {
+  east: number;
+  north: number;
+  south: number;
+  west: number;
+  tileEast: number;
+  tileNorth: number;
+  tileSouth: number;
+  tileWest: number;
+  viewportTileEast: number;
+  viewportTileNorth: number;
+  viewportTileSouth: number;
+  viewportTileWest: number;
 }
 
 export type TransitMode =
@@ -89,7 +131,56 @@ export function isTransitStayMessage(
     hasValidTarget(message, ACTIVATE_TRANSIT_OVERLAY) ||
     hasValidTarget(message, DEACTIVATE_TRANSIT_OVERLAY) ||
     message.type === GET_TRANSIT_OVERLAY_STATUS ||
-    message.type === GET_ACTIVE_REGION_PACK
+    message.type === GET_ACTIVE_REGION_PACK ||
+    message.type === GET_TRANSIT_CACHE_STATUS ||
+    message.type === CLEAR_TRANSIT_CACHE ||
+    hasValidTransitCacheWindowRequest(message) ||
+    hasValidTransitCacheQuota(message)
+  );
+}
+
+function hasValidTransitCacheWindowRequest(
+  message: { type: unknown; request?: unknown },
+): boolean {
+  if (message.type !== GET_TRANSIT_CACHE_WINDOW) {
+    return false;
+  }
+
+  const request = readRecord(message.request);
+  const window = readRecord(request?.retrievalWindow);
+  return (
+    !!request &&
+    typeof request.packId === 'string' &&
+    typeof request.packVersion === 'string' &&
+    typeof request.packKeyId === 'string' &&
+    Array.isArray(request.lineIds) &&
+    request.lineIds.every((lineId) => typeof lineId === 'string') &&
+    !!window &&
+    [
+      'east',
+      'north',
+      'south',
+      'west',
+      'tileEast',
+      'tileNorth',
+      'tileSouth',
+      'tileWest',
+      'viewportTileEast',
+      'viewportTileNorth',
+      'viewportTileSouth',
+      'viewportTileWest',
+    ].every((key) => typeof window[key] === 'number')
+  );
+}
+
+function hasValidTransitCacheQuota(message: {
+  type: unknown;
+  quotaBytes?: unknown;
+}): boolean {
+  return (
+    message.type === SET_TRANSIT_CACHE_QUOTA_FOR_TEST &&
+    Number.isSafeInteger(message.quotaBytes) &&
+    Number(message.quotaBytes) > 0
   );
 }
 
@@ -103,4 +194,10 @@ function hasValidTarget(
       message.target === 'fixture' ||
       message.target === 'immobilienscout24')
   );
+}
+
+function readRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined;
 }

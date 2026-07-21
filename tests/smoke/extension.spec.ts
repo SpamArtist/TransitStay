@@ -25,7 +25,13 @@ import {
   routeRegionPack as routeRegionPackFiles,
   seedActiveRegionPackForTestSetup,
 } from './support/extension-harness';
-import type { ActiveRegionPack } from '../../src/extension-messages';
+import {
+  CLEAR_TRANSIT_CACHE,
+  GET_TRANSIT_CACHE_STATUS,
+  SET_TRANSIT_CACHE_QUOTA_FOR_TEST,
+  type ActiveRegionPack,
+  type TransitCacheStatus,
+} from '../../src/extension-messages';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
 
@@ -709,6 +715,7 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-max-svg-updates-per-frame', '1');
 
   await fixturePage.evaluate(() => {
+    document.documentElement.dataset.transitstayDecodeDelayMs = '100';
     (
       window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: number }
     ).__transitstayDecodeDelayMs = 100;
@@ -725,6 +732,7 @@ test('refreshes the Retrieval Window atomically for selected fictional lines', a
   await expect(overlay).toHaveAttribute('data-transitstay-canceled-preparations', /[1-9]/);
   await expect(overlay).toHaveAttribute('data-transitstay-decoded-line-ids', 'window-remote');
   await fixturePage.evaluate(() => {
+    delete document.documentElement.dataset.transitstayDecodeDelayMs;
     delete (
       window as Window & typeof globalThis & { __transitstayDecodeDelayMs?: number }
     ).__transitstayDecodeDelayMs;
@@ -765,7 +773,6 @@ test('explains coverage freshness attribution and recovery states', async () => 
   await selectTransitLine('Window Local');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
   const firstWindow = await overlay.getAttribute('data-transitstay-retrieval-window');
-
   await emitFixtureMapState({
     bounds: { north: 70, east: 100, south: 100, west: 70 },
     movement: 'settled',
@@ -822,7 +829,113 @@ test('explains coverage freshness attribution and recovery states', async () => 
     );
   });
   expect(overlap).toBe(false);
+  await popup.close();
+});
 
+test('reuses persistent transit cache across page restarts and clears it locally', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await clearTransitCacheForTest(popup);
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await seedUnrelatedPreferenceForTest(popup);
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  let overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  const firstStatus = await readTransitCacheStatusForTest(popup);
+  expect(firstStatus.sizeBytes).toBeGreaterThan(0);
+  await expect(popup.locator('[data-cache-size]')).not.toHaveText('0 B');
+  await expectPersistentTransitCacheHasNoPortalData(popup);
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
+  expect((await readTransitCacheStatusForTest(popup)).sizeBytes).toBe(0);
+  await expect(popup.locator('[data-cache-size]')).toHaveText('0 B');
+  expect(await hasHostAccess(regionPackOrigin)).toBe(true);
+  await expectActiveRegionPackStillExists(popup);
+  await expectUnrelatedPreferenceStillExists(popup);
+
+  await popup.close();
+});
+
+test('enforces transit cache quota, evicts with second-chance state, and isolates storage failures', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await clearTransitCacheForTest(popup);
+  await seedActiveRegionPack(popup, retrievalWindowPack());
+  await routeRegionPack('manifest-bad-routes.json');
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  const firstStatus = await readTransitCacheStatusForTest(popup);
+  expect(firstStatus.sizeBytes).toBeGreaterThan(0);
+
+  await setTransitCacheQuotaForTest(popup, firstStatus.sizeBytes + 200);
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await selectTransitLine('Window Remote');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'hit');
+  const quotaStatus = await readTransitCacheStatusForTest(popup);
+  expect(quotaStatus.sizeBytes).toBeLessThanOrEqual(quotaStatus.quotaBytes);
+
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await setTransitCacheQuotaForTest(popup, 1);
+  await emitFixtureMapState({
+    bounds: { north: 70, east: 100, south: 100, west: 70 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-remote"]')).toBeAttached();
+
+  await setTransitCacheQuotaForTest(popup, 128 * 1024);
   await popup.close();
 });
 
@@ -948,6 +1061,135 @@ async function seedActiveRegionPack(popup: Page, pack: ActiveRegionPack): Promis
     });
     db.close();
   }, pack);
+}
+
+async function readTransitCacheStatusForTest(popup: Page): Promise<TransitCacheStatus> {
+  return await popup.evaluate(async (type) => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: { runtime: { sendMessage(message: unknown): Promise<TransitCacheStatus> } };
+      }
+    ).chrome;
+    return await chromeApi.runtime.sendMessage({ type });
+  }, GET_TRANSIT_CACHE_STATUS);
+}
+
+async function clearTransitCacheForTest(popup: Page): Promise<void> {
+  await popup.evaluate(async (type) => {
+    const chromeApi = (
+      globalThis as typeof globalThis & {
+        chrome: { runtime: { sendMessage(message: unknown): Promise<unknown> } };
+      }
+    ).chrome;
+    await chromeApi.runtime.sendMessage({ type });
+  }, CLEAR_TRANSIT_CACHE);
+}
+
+async function setTransitCacheQuotaForTest(
+  popup: Page,
+  quotaBytes: number,
+): Promise<void> {
+  await popup.evaluate(
+    async ({ quotaBytes, type }) => {
+      const chromeApi = (
+        globalThis as typeof globalThis & {
+          chrome: { runtime: { sendMessage(message: unknown): Promise<unknown> } };
+        }
+      ).chrome;
+      await chromeApi.runtime.sendMessage({ quotaBytes, type });
+    },
+    { quotaBytes, type: SET_TRANSIT_CACHE_QUOTA_FOR_TEST },
+  );
+}
+
+async function expectPersistentTransitCacheHasNoPortalData(popup: Page): Promise<void> {
+  const records = await popup.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-persistent-transit-cache', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<unknown[]>((resolve, reject) => {
+        const tx = db.transaction('transit-artifacts', 'readonly');
+        const request = tx.objectStore('transit-artifacts').getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+  const persisted = JSON.stringify(records);
+  expect(persisted).not.toMatch(
+    /property|marker|search|portal|immobilienscout24|Property Map State|visit|timestamp|url/i,
+  );
+}
+
+async function expectActiveRegionPackStillExists(popup: Page): Promise<void> {
+  const activePack = await popup.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-region-packs', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const tx = db.transaction('active-region-pack', 'readonly');
+        const request = tx.objectStore('active-region-pack').get('active');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+  expect(activePack).toMatchObject({ id: 'retrieval-window-pack' });
+}
+
+async function seedUnrelatedPreferenceForTest(popup: Page): Promise<void> {
+  await popup.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-unrelated-preferences', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('prefs');
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('prefs', 'readwrite');
+        tx.objectStore('prefs').put('kept', 'unrelatedPreference');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function expectUnrelatedPreferenceStillExists(popup: Page): Promise<void> {
+  const value = await popup.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-unrelated-preferences', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const tx = db.transaction('prefs', 'readonly');
+        const request = tx.objectStore('prefs').get('unrelatedPreference');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+  expect(value).toBe('kept');
 }
 
 function catalogueIdentityPack(): ActiveRegionPack {
