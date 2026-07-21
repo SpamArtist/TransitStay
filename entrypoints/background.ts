@@ -10,6 +10,7 @@ import {
   GET_TRANSIT_OVERLAY_STATUS,
   IMMOBILIENSCOUT24_ORIGIN,
   isTransitStayMessage,
+  STORE_TRANSIT_CACHE_WINDOW,
   type ActiveRegionPack,
   type ActivationResult,
   type TransitCacheStatus,
@@ -22,11 +23,11 @@ import {
   installRegionPackFromManifestUrl,
   readActiveRegionPack,
 } from '../src/region-pack';
-import { selectTransitLinesFromTileBuckets } from '../src/transit-tile-index';
 import {
   clearTransitCache,
   readOrCreateTransitCacheWindow,
   readTransitCacheStatus,
+  storeTransitCacheWindow,
 } from '../src/transit-cache';
 
 const contentScriptPath = '/transit-overlay.js';
@@ -75,6 +76,10 @@ export default defineBackground(() => {
       if (message.type === GET_TRANSIT_CACHE_WINDOW) {
         return getTransitCacheWindow(message);
       }
+
+      if (message.type === STORE_TRANSIT_CACHE_WINDOW) {
+        return storePreparedTransitCacheWindow(message);
+      }
     },
   );
 });
@@ -102,15 +107,27 @@ async function getTransitCacheWindow(
   try {
     return await readOrCreateTransitCacheWindow(activePack, message.request);
   } catch {
-    return {
-      hit: false,
-      lines: selectTransitLinesFromTileBuckets(
-        activePack.lines,
-        activePack.tileBuckets,
-        message.request.retrievalWindow,
-        message.request.lineIds,
-      ).lines,
-    };
+    return { hit: false };
+  }
+}
+
+async function storePreparedTransitCacheWindow(
+  message: Extract<TransitStayMessage, { type: typeof STORE_TRANSIT_CACHE_WINDOW }>,
+): Promise<TransitCacheWindowResponse> {
+  const activePack = await safeReadActiveRegionPack();
+  if (
+    !activePack ||
+    activePack.id !== message.request.packId ||
+    activePack.version !== message.request.packVersion ||
+    activePack.keyId !== message.request.packKeyId
+  ) {
+    return { hit: false };
+  }
+
+  try {
+    return await storeTransitCacheWindow(activePack, message.request);
+  } catch {
+    return { hit: false };
   }
 }
 
