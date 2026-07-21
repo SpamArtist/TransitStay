@@ -2,71 +2,174 @@ import {
   ACTIVATE_TRANSIT_OVERLAY,
   DEACTIVATE_TRANSIT_OVERLAY,
   FICTIONAL_FIXTURE_ORIGIN,
+  FICTIONAL_REGION_PACK_ORIGIN,
+  IMMOBILIENSCOUT24_ORIGIN,
   type ActivationResult,
   type TransitStayMessage,
+  type TransitStayTarget,
 } from '../../src/extension-messages';
 
 const enableButton = getButton('enable');
 const disableButton = getButton('disable');
+const enableLiveButton = getButton('enable-live');
+const disableLiveButton = getButton('disable-live');
 const status = document.querySelector<HTMLElement>('[role="status"]');
 
 if (!status) {
   throw new Error('TransitStay popup status is missing');
 }
 
+const statusElement = status;
+document.body.dataset.transitstayPopupReady = 'true';
+
 enableButton.addEventListener('click', async () => {
-  setBusy(true);
+  await enableTarget({
+    deniedText: 'Fixture access was not granted.',
+    emptyText:
+      'No compatible fictional property map was found. The host remains unchanged.',
+    origin: FICTIONAL_FIXTURE_ORIGIN,
+    successNoun: 'fixture',
+    target: 'fixture',
+  });
+});
 
-  try {
-    const granted = await browser.permissions.request({
-      origins: [FICTIONAL_FIXTURE_ORIGIN],
-    });
-
-    if (!granted) {
-      status.textContent = 'Fixture access was not granted.';
-      return;
-    }
-
-    const result = await browser.runtime.sendMessage<
-      TransitStayMessage,
-      ActivationResult
-    >({ type: ACTIVATE_TRANSIT_OVERLAY });
-
-    if (result.activatedTabs === 0) {
-      status.textContent =
-        'No compatible fictional property map was found. The host remains unchanged.';
-      return;
-    }
-
-    const noun = result.activatedTabs === 1 ? 'tab' : 'tabs';
-    status.textContent = `Transit Overlay enabled on ${result.activatedTabs} fixture ${noun}.`;
-  } catch {
-    status.textContent =
-      'TransitStay could not activate. The fixture remains unchanged.';
-  } finally {
-    setBusy(false);
-  }
+enableLiveButton.addEventListener('click', async () => {
+  await enableTarget({
+    deniedText: 'ImmobilienScout24 access was not granted.',
+    emptyText:
+      'No compatible ImmobilienScout24 property map was found. The portal remains unchanged.',
+    origin: IMMOBILIENSCOUT24_ORIGIN,
+    successNoun: 'ImmobilienScout24',
+    target: 'immobilienscout24',
+  });
 });
 
 disableButton.addEventListener('click', async () => {
+  await disableTarget({
+    failureText:
+      'TransitStay could not complete teardown. Reloading the fixture removes its volatile state.',
+    origin: FICTIONAL_FIXTURE_ORIGIN,
+    successText: 'Transit Overlay disabled and fixture access removed.',
+    target: 'fixture',
+  });
+});
+
+disableLiveButton.addEventListener('click', async () => {
+  await disableTarget({
+    failureText:
+      'TransitStay could not complete teardown. Reloading the portal tab removes its volatile state.',
+    origin: IMMOBILIENSCOUT24_ORIGIN,
+    successText: 'Transit Overlay disabled and ImmobilienScout24 access removed.',
+    target: 'immobilienscout24',
+  });
+});
+
+async function enableTarget({
+  deniedText,
+  emptyText,
+  origin,
+  successNoun,
+  target,
+}: {
+  deniedText: string;
+  emptyText: string;
+  origin: string;
+  successNoun: string;
+  target: TransitStayTarget;
+}): Promise<void> {
+  setBusy(true);
+  statusElement.textContent = `TransitStay is enabling ${successNoun}.`;
+
+  try {
+    const granted = await ensureOriginsGranted([
+      origin,
+      FICTIONAL_REGION_PACK_ORIGIN,
+    ]);
+
+    if (!granted) {
+      statusElement.textContent = deniedText;
+      return;
+    }
+
+    const result = await activateTarget(target);
+
+    if (result.activatedTabs === 0) {
+      statusElement.textContent = emptyText;
+      return;
+    }
+
+    setActivationSuccess(result, successNoun);
+  } catch {
+    statusElement.textContent =
+      target === 'fixture'
+        ? 'TransitStay could not activate. The fixture remains unchanged.'
+        : 'TransitStay could not activate. The portal remains unchanged.';
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function activateTarget(
+  target: TransitStayTarget,
+): Promise<ActivationResult> {
+  return await browser.runtime.sendMessage<TransitStayMessage, ActivationResult>({
+    type: ACTIVATE_TRANSIT_OVERLAY,
+    target,
+  });
+}
+
+function setActivationSuccess(
+  result: ActivationResult,
+  successNoun: string,
+): void {
+  const noun = result.activatedTabs === 1 ? 'tab' : 'tabs';
+  statusElement.textContent = `Transit Overlay enabled on ${result.activatedTabs} ${successNoun} ${noun}.`;
+}
+
+async function ensureOriginsGranted(origins: string[]): Promise<boolean> {
+  const missingOrigins: string[] = [];
+  for (const origin of origins) {
+    const granted = await browser.permissions.contains({ origins: [origin] });
+    if (!granted) {
+      missingOrigins.push(origin);
+    }
+  }
+
+  if (missingOrigins.length === 0) {
+    return true;
+  }
+
+  return await browser.permissions.request({ origins: missingOrigins });
+}
+
+async function disableTarget({
+  failureText,
+  origin,
+  successText,
+  target,
+}: {
+  failureText: string;
+  origin: string;
+  successText: string;
+  target: TransitStayTarget;
+}): Promise<void> {
   setBusy(true);
 
   try {
     await browser.runtime.sendMessage<TransitStayMessage, ActivationResult>({
       type: DEACTIVATE_TRANSIT_OVERLAY,
+      target,
     });
     await browser.permissions.remove({
-      origins: [FICTIONAL_FIXTURE_ORIGIN],
+      origins: [origin, FICTIONAL_REGION_PACK_ORIGIN],
     });
-    status.textContent =
-      'Transit Overlay disabled and fixture access removed.';
+    statusElement.textContent = successText;
   } catch {
-    status.textContent =
-      'TransitStay could not complete teardown. Reloading the fixture removes its volatile state.';
+    statusElement.textContent = failureText;
   } finally {
     setBusy(false);
   }
-});
+}
 
 function getButton(action: string): HTMLButtonElement {
   const button = document.querySelector<HTMLButtonElement>(
@@ -83,4 +186,6 @@ function getButton(action: string): HTMLButtonElement {
 function setBusy(busy: boolean): void {
   enableButton.disabled = busy;
   disableButton.disabled = busy;
+  enableLiveButton.disabled = busy;
+  disableLiveButton.disabled = busy;
 }

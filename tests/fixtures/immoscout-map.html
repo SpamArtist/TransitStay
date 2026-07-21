@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ImmobilienScout24 — Deterministic Map Fixture</title>
+    <style>
+      :root {
+        color: #1f2933;
+        font-family: system-ui, sans-serif;
+      }
+
+      body {
+        margin: 0;
+      }
+
+      header,
+      aside {
+        background: #ffffff;
+        border-bottom: 1px solid #d9e2ec;
+        padding: 0.75rem 1rem;
+      }
+
+      main {
+        display: grid;
+        grid-template-columns: 18rem 1fr;
+        min-height: 42rem;
+      }
+
+      aside {
+        border-bottom: 0;
+        border-right: 1px solid #d9e2ec;
+      }
+
+      [data-testid="result-list-map"] {
+        background: #edf2f7;
+        height: 36rem;
+        overflow: hidden;
+        position: relative;
+      }
+
+      [data-testid="property-marker"] {
+        background: #ffffff;
+        border: 2px solid #005ea8;
+        border-radius: 50%;
+        height: 1.25rem;
+        left: var(--marker-left);
+        position: absolute;
+        top: var(--marker-top);
+        transform: translate(-50%, -50%);
+        width: 1.25rem;
+      }
+
+      .controls {
+        display: flex;
+        gap: 0.5rem;
+        padding: 0.75rem 1rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <button id="filter" type="button">Filter <span>0</span></button>
+      <button id="listing" type="button">Listing inspect <span>0</span></button>
+      <a href="#details">Navigation link</a>
+    </header>
+    <div class="controls">
+      <button id="pan-live" type="button">Live pan</button>
+      <button id="zoom-live" type="button">Live zoom</button>
+      <button id="resize-live" type="button">Live resize</button>
+      <button id="remove-live-map" type="button">Remove live map</button>
+    </div>
+    <main>
+      <aside>
+        <label>
+          <input id="portal-checkbox" type="checkbox" />
+          Portal filter
+        </label>
+        <p id="details">Listing details stay inspectable.</p>
+      </aside>
+      <section
+        aria-label="Karte"
+        data-property-map
+        data-testid="result-list-map"
+        data-transitstay-live-fixture="immobilienscout24"
+      >
+        <button
+          aria-label="Immobilie A"
+          data-testid="property-marker"
+          style="--marker-left: 42%; --marker-top: 50%"
+          type="button"
+        ></button>
+        <button
+          aria-label="Immobilie B"
+          data-testid="property-marker"
+          style="--marker-left: 62%; --marker-top: 56%"
+          type="button"
+        ></button>
+      </section>
+    </main>
+    <script>
+      const map = document.querySelector('[data-testid="result-list-map"]');
+      const markers = Array.from(
+        document.querySelectorAll('[data-testid="property-marker"]'),
+      );
+      const filterCount = document.querySelector('#filter span');
+      const listingCount = document.querySelector('#listing span');
+      const baseMarkers = [
+        { x: 42, y: 50 },
+        { x: 62, y: 56 },
+      ];
+      let pan = 0;
+      let zoom = 1;
+
+      function renderMarkers() {
+        markers.forEach((marker, index) => {
+          const base = baseMarkers[index];
+          const x = 50 + (base.x - 50 - pan) * zoom;
+          const y = 50 + (base.y - 50 - pan / 4) * zoom;
+          marker.style.setProperty('--marker-left', `${x}%`);
+          marker.style.setProperty('--marker-top', `${y}%`);
+        });
+      }
+
+      document.querySelector('#filter').addEventListener('click', () => {
+        filterCount.textContent = String(Number(filterCount.textContent) + 1);
+      });
+
+      document.querySelector('#listing').addEventListener('click', () => {
+        listingCount.textContent = String(Number(listingCount.textContent) + 1);
+      });
+
+      document.querySelector('#pan-live').addEventListener('click', () => {
+        pan = pan >= 16 ? 0 : pan + 8;
+        renderMarkers();
+        map.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      });
+
+      document.querySelector('#zoom-live').addEventListener('click', () => {
+        zoom = zoom >= 2 ? 1 : zoom + 0.5;
+        renderMarkers();
+        map.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      });
+
+      document.querySelector('#resize-live').addEventListener('click', () => {
+        map.style.height = map.style.height === '640px' ? '576px' : '640px';
+      });
+
+      document.querySelector('#remove-live-map').addEventListener('click', () => {
+        map.remove();
+      });
+    </script>
+  </body>
+</html>

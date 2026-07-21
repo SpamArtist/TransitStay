@@ -124,6 +124,14 @@ _Avoid_: Portal cache, location history, browsing history
 A versioned, portal-neutral transit dataset covering a geographic service region. Region Packs share national Transit Line Identities and include only the region-specific stops and geometry needed to display those lines locally.
 _Avoid_: City-specific Transit Line, portal pack, duplicated national service
 
+**Signed Region Pack Manifest**:
+Canonical JSON describing one Region Pack's compatibility range, keyId, file paths, declared byte sizes, SHA-256 hashes, byte limits, and ECDSA P-256/SHA-256 signature. The signature covers the canonical manifest without the signature field.
+_Avoid_: Unsigned catalogue, mutable manifest, best-effort integrity check
+
+**Region Pack Atomic Activation**:
+The background service worker makes a Region Pack visible only after manifest compatibility, signature, hashes, byte sizes, JSON schemas, MVT 2.1 route and stop layers, and decoded feature schemas all pass, then commits the decoded active pack in one IndexedDB transaction.
+_Avoid_: Partial activation, content-script verification, progressive rendering of untrusted pack files
+
 **Release-Current Region Pack**:
 A Region Pack whose transit sources were retrieved no more than seven days before release, cover the release date and at least the following 30 days, and whose OpenStreetMap geometry was retrieved no more than 30 days before release. Its source versions and generation date are visible to the user.
 _Avoid_: Latest data, recent pack, undated pack

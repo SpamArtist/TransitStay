@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -8,16 +8,34 @@ import {
   type Page,
   test,
 } from '@playwright/test';
+import {
+  expectLiveFixtureRouteAligned,
+  fixtureUrl,
+  grantHostAccess as grantHostAccessInChrome,
+  hasHostAccess as hasHostAccessInChrome,
+  liveOrigin,
+  livePageUrl,
+  openPopup as openExtensionPopup,
+  readRegionPackFiles,
+  regionPackOrigin,
+  regionPackRoute,
+  removeHostAccess as removeHostAccessInChrome,
+  resetRegionPackStorageForTestSetup,
+  routeRegionPack as routeRegionPackFiles,
+} from './support/extension-harness';
 
-const fixtureUrl = 'http://127.0.0.1:47831';
 const extensionPath = path.resolve('.output/chrome-mv3');
 
 let context: BrowserContext;
 let extensionId: string;
 let profileDirectory: string;
 let fixturePage: Page;
+let liveFixtureHtml: string;
+let regionPackFiles: Map<string, Buffer>;
 
 test.beforeAll(async () => {
+  liveFixtureHtml = await readFile('tests/fixtures/immoscout-map.html', 'utf8');
+  regionPackFiles = await readRegionPackFiles();
   profileDirectory = await mkdtemp(
     path.join(tmpdir(), 'transitstay-playwright-'),
   );
@@ -41,6 +59,7 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
+  await routeRegionPack();
   await grantFixtureAccess();
   fixturePage = await context.newPage();
   await fixturePage.goto(fixtureUrl);
@@ -51,17 +70,15 @@ test.afterEach(async () => {
 });
 
 test('installs, activates, and tears down without interfering with the host', async () => {
-  const popup = await openPopup();
-
-  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
-  await expect(popup.getByRole('status')).toHaveText(
-    'Transit Overlay enabled on 1 fixture tab.',
-  );
+  const popup = await enableOverlay();
 
   const overlay = fixturePage.locator('#transitstay-root');
   await expect(overlay).toBeAttached();
   await expect(overlay.getByRole('heading', { name: 'Transit Overlay' })).toBeVisible();
-  await expect(overlay).toContainText('Fictional fixture active');
+  await expect(overlay).toContainText('Fictional Transit Lines active');
+  await expect(overlay.getByLabel('Scheduled bus')).toBeVisible();
+  await expect(overlay.getByLabel('Long-distance intercity rail')).toBeVisible();
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('1');
@@ -74,6 +91,151 @@ test('installs, activates, and tears down without interfering with the host', as
 
   await fixturePage.getByRole('button', { name: /Host control/ }).click();
   await expect(fixturePage.locator('#host-control span')).toHaveText('2');
+});
+
+test('installs a signed fictional Region Pack and renders its decoded routes and stops', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-id',
+    'fictional-northstar-region',
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-key-id',
+    'fictional-region-test-key-2026-07',
+  );
+
+  await selectTransitLine('Bus 42');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+  await expect(
+    overlay.locator('[data-transitstay-stop^="fictional-bus-42-stop-"]'),
+  ).toHaveCount(5);
+});
+
+test('rejects invalid Region Pack stages without partial activation', async () => {
+  const cases = [
+    ['manifest-wrong-keyid.json', 'manifest-keyid'],
+    ['manifest-wrong-signature.json', 'manifest-signature'],
+    ['manifest-bad-hash.json', 'file-hash'],
+    ['manifest-bad-size.json', 'file-size'],
+    ['manifest-bad-version.json', 'manifest-version'],
+    ['manifest-bad-byte-limit-string.json', 'manifest-schema'],
+    ['manifest-bad-max-schema-string.json', 'manifest-schema'],
+    ['manifest-manifest-limit-too-small.json', 'file-size'],
+    ['manifest-cross-origin-file.json', 'file-url'],
+    ['manifest-traversal-file.json', 'file-url'],
+    ['manifest-bad-schema.json', 'catalogue-schema'],
+    ['manifest-bad-routes.json', 'tile-schema'],
+    ['manifest-bad-routes-zero-count.json', 'tile-schema'],
+    ['manifest-bad-routes-invalid-order.json', 'tile-schema'],
+    ['manifest-bad-routes-truncated-pair.json', 'tile-schema'],
+    ['manifest-bad-routes-moveto-two.json', 'tile-schema'],
+    ['manifest-bad-routes-no-lineto.json', 'tile-schema'],
+    ['manifest-bad-routes-outside.json', 'tile-schema'],
+    ['manifest-bad-routes-duplicate-line.json', 'tile-schema'],
+    ['manifest-bad-routes-unknown-line.json', 'tile-schema'],
+    ['manifest-bad-stops-extra-line.json', 'tile-schema'],
+    ['manifest-bad-stops-duplicate-stop.json', 'tile-schema'],
+    ['manifest-bad-stops-unknown-line.json', 'tile-schema'],
+  ] as const;
+
+  const popup = await openPopup();
+  for (const [manifestName, code] of cases) {
+    await resetRegionPackStorageForTestSetup(popup);
+    await routeRegionPack(manifestName);
+    await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+    await expect(popup.getByRole('status')).toHaveText(
+      'No compatible fictional property map was found. The host remains unchanged.',
+    );
+    await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+    expect(code).toMatch(/^(manifest-keyid|manifest-signature|file-hash|file-size|file-url|manifest-version|manifest-schema|catalogue-schema|tile-schema)$/);
+  }
+  await popup.close();
+});
+
+test('installs from a clean live path with only live activation UI', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await removeHostAccess(`${fixtureUrl}/*`);
+  await removeHostAccess(regionPackOrigin);
+  expect(await hasHostAccess(`${fixtureUrl}/*`)).toBe(false);
+  expect(await hasHostAccess(regionPackOrigin)).toBe(false);
+  await context.route('https://www.immobilienscout24.de/**', async (route) => {
+    await route.fulfill({
+      body: liveFixtureHtml,
+      contentType: 'text/html; charset=utf-8',
+      status: 200,
+    });
+  });
+  await fixturePage.goto(livePageUrl);
+  await grantHostAccess(liveOrigin);
+  await grantHostAccess(regionPackOrigin);
+
+  await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveAttribute(
+    'data-transitstay-pack-id',
+    'fictional-northstar-region',
+  );
+  await selectTransitLine('Bus 42');
+  await expect(
+    fixturePage
+      .locator('#transitstay-root')
+      .locator('[data-transitstay-route="fictional-bus-42"]'),
+  ).toBeAttached();
+  await context.unroute('https://www.immobilienscout24.de/**');
+  await popup.close();
+});
+
+test('commits Region Pack storage atomically when a later install fails', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await routeRegionPack();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-id',
+    'fictional-northstar-region',
+  );
+  await expect(overlay.getByRole('button')).toHaveCount(6);
+
+  await routeRegionPack('manifest-bad-routes.json');
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-pack-id',
+    'fictional-northstar-region',
+  );
+  await selectTransitLine('Bus 42');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+  await expect(
+    overlay.locator('[data-transitstay-stop^="fictional-bus-42-stop-"]'),
+  ).toHaveCount(5);
+  await popup.close();
+});
+
+test('rejects oversized Region Pack responses before activation', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await routeRegionPack(
+    'manifest-oversized-catalogue.json',
+    new Map([['oversized-catalogue.json', Buffer.alloc(17000, 32)]]),
+  );
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await popup.close();
 });
 
 test('isolates activation failure from an incompatible host page', async () => {
@@ -131,46 +293,302 @@ test('removes extension-owned state when Chrome disables the extension', async (
   await setExtensionEnabled(true);
 });
 
+test('aligns one fictional transit line through pan, zoom, and resize', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Bus 42');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
+  await expect(route).toBeAttached();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+
+  const initialPath = await route.getAttribute('d');
+  const initialRenderCount = await renderCount();
+
+  await fixturePage.getByRole('button', { name: 'Pan east' }).click();
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-render-count',
+    String(initialRenderCount + 1),
+  );
+  const pannedPath = await route.getAttribute('d');
+  expect(pannedPath).not.toBe(initialPath);
+
+  await fixturePage.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-render-count',
+    String(initialRenderCount + 2),
+  );
+  const zoomedPath = await route.getAttribute('d');
+  expect(zoomedPath).not.toBe(pannedPath);
+
+  await fixturePage.getByRole('button', { name: 'Resize map' }).click();
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-render-count',
+    String(initialRenderCount + 3),
+  );
+  expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+});
+
+test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', async () => {
+  await removeHostAccess(liveOrigin);
+  await context.route('https://www.immobilienscout24.de/**', async (route) => {
+    await route.fulfill({
+      body: liveFixtureHtml,
+      contentType: 'text/html; charset=utf-8',
+      status: 200,
+    });
+  });
+  await fixturePage.goto(livePageUrl);
+  const overlay = fixturePage.locator('#transitstay-root');
+
+  await expect(overlay).toHaveCount(0);
+  expect(await hasHostAccess(liveOrigin)).toBe(false);
+
+  await grantHostAccess(liveOrigin);
+  const popup = await enableLiveOverlay();
+
+  await selectTransitLine('Bus 42');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
+  await expect(route).toBeAttached();
+  await expectLiveFixtureRouteAligned(fixturePage, route);
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-contract-events',
+    /bounds,zoom,map-dimensions,movement-lifecycle,resize,alignment-markers,mount-point/,
+  );
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-contract-movement',
+    'settled',
+  );
+
+  const initialPath = await route.getAttribute('d');
+  const initialRenderCount = await renderCount();
+  await fixturePage.getByRole('button', { name: 'Live pan' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(initialPath);
+    await expectLiveFixtureRouteAligned(fixturePage, route);
+    expect(await renderCount()).toBeGreaterThan(initialRenderCount);
+  }).toPass();
+  await fixturePage.waitForTimeout(120);
+  const pannedPath = await route.getAttribute('d');
+
+  await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(pannedPath);
+    await expectLiveFixtureRouteAligned(fixturePage, route);
+  }).toPass();
+  const zoomedPath = await route.getAttribute('d');
+
+  await fixturePage.getByRole('button', { name: 'Live resize' }).click();
+  await expect(async () => {
+    expect(await route.getAttribute('d')).not.toBe(zoomedPath);
+    await expectLiveFixtureRouteAligned(fixturePage, route);
+  }).toPass();
+
+  await fixturePage.getByRole('button', { name: /Filter/ }).click();
+  await expect(fixturePage.locator('#filter span')).toHaveText('1');
+  await fixturePage.getByRole('button', { name: /Listing inspect/ }).click();
+  await expect(fixturePage.locator('#listing span')).toHaveText('1');
+  await fixturePage.getByLabel('Portal filter').check();
+  await expect(fixturePage.getByLabel('Portal filter')).toBeChecked();
+  await fixturePage.getByRole('link', { name: 'Navigation link' }).click();
+  await expect(fixturePage).toHaveURL(/#details$/);
+
+  await fixturePage.getByRole('button', { name: 'Remove live map' }).click();
+  await expect(overlay).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Filter/ }).click();
+  await expect(fixturePage.locator('#filter span')).toHaveText('2');
+
+  await popup.getByRole('button', { name: 'Disable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay disabled and ImmobilienScout24 access removed.',
+  );
+  expect(await hasHostAccess(liveOrigin)).toBe(false);
+  await context.unroute('https://www.immobilienscout24.de/**');
+});
+
+test('keeps transit features display-only and transparent to map pointer input', async () => {
+  await enableOverlay();
+  await selectTransitLine('Bus 42');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  const route = overlay.locator('[data-transitstay-route="fictional-bus-42"]');
+  await expect(route).toHaveCSS('pointer-events', 'none');
+
+  const box = await route.boundingBox();
+  if (!box) {
+    throw new Error('Fictional route did not render a pointer target');
+  }
+
+  await fixturePage.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(fixturePage.locator('#map-click-count')).toHaveText('1');
+});
+
+test('fails closed for malformed Property Map State without breaking the host', async () => {
+  await enableOverlay();
+  await selectTransitLine('Bus 42');
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+
+  await fixturePage.getByRole('button', { name: 'Malformed state' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'failed-closed');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toHaveCount(0);
+
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+});
+
+test('discards volatile map state during idempotent teardown', async () => {
+  const popup = await enableOverlay();
+  await selectTransitLine('Bus 42');
+  const overlay = fixturePage.locator('#transitstay-root');
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'aligned');
+  await expect(overlay).toHaveAttribute('data-transitstay-last-path', /M /);
+
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await expect(overlay).toHaveCount(0);
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await expect(overlay).toHaveCount(0);
+
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+});
+
+test('filters the catalogue by Transit Mode without implicitly rendering lines', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await overlay.getByLabel('Scheduled bus').uncheck();
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toHaveCount(0);
+  await expect(overlay.getByRole('button', { name: /Tram 7/ })).toBeVisible();
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+
+  await overlay.getByLabel('Scheduled bus').check();
+  await selectTransitLine('Bus 42');
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toBeAttached();
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(1);
+});
+
+test('allows four explicit Transit Line selections and preserves them on a fifth attempt', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Bus 42');
+  await selectTransitLine('Tram 7');
+  await selectTransitLine('U3');
+  await selectTransitLine('S8');
+
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(4);
+
+  await selectTransitLine('RB12');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toHaveCount(0);
+  await expect(overlay.getByRole('status')).toHaveText(
+    'Four Transit Lines are already selected. Deselect one before selecting another.',
+  );
+
+  await selectTransitLine('S8');
+  await selectTransitLine('RB12');
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '4');
+  await expect(overlay.locator('[data-transitstay-route="fictional-rb12"]')).toBeAttached();
+});
+
+test('preserves Transit Selection through viewport changes and temporary absence', async () => {
+  await enableOverlay();
+
+  const overlay = fixturePage.locator('#transitstay-root');
+  await selectTransitLine('Bus 42');
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+
+  for (let index = 0; index < 9; index += 1) {
+    await fixturePage.getByRole('button', { name: 'Pan east' }).click();
+  }
+  await expect(overlay.locator('[data-transitstay-route="fictional-bus-42"]')).toHaveCount(0);
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '1');
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+
+  await fixturePage.getByRole('button', { name: 'Zoom in' }).click();
+  await fixturePage.getByRole('button', { name: 'Resize map' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-selection-count', '1');
+  await expect(overlay.getByRole('button', { name: /Bus 42/ })).toBeVisible();
+});
+
 async function openPopup(): Promise<Page> {
-  const popup = await context.newPage();
-  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  return await openExtensionPopup(context, extensionId);
+}
+
+async function routeRegionPack(
+  manifestName = 'manifest.json',
+  overrides = new Map<string, Buffer>(),
+): Promise<void> {
+  await routeRegionPackFiles({
+    context,
+    files: regionPackFiles,
+    manifestName,
+    overrides,
+  });
+}
+
+async function enableOverlay(): Promise<Page> {
+  const popup = await openPopup();
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+
   return popup;
 }
 
-async function grantFixtureAccess(): Promise<void> {
-  const extensionsPage = await context.newPage();
-  await extensionsPage.goto('chrome://extensions');
-  await extensionsPage.evaluate(
-    async ({ id, host }) => {
-      const chromeApi = (
-        globalThis as typeof globalThis & {
-          chrome: {
-            developerPrivate: {
-              addHostPermission(
-                extensionId: string,
-                requestedHost: string,
-                callback: () => void,
-              ): void;
-            };
-            runtime: { lastError?: { message?: string } };
-          };
-        }
-      ).chrome;
+async function enableLiveOverlay(): Promise<Page> {
+  const popup = await openPopup();
+  await grantHostAccess(regionPackOrigin);
 
-      await new Promise<void>((resolve, reject) => {
-        chromeApi.developerPrivate.addHostPermission(id, host, () => {
-          const error = chromeApi.runtime.lastError;
-          if (error) {
-            reject(new Error(error.message ?? 'Could not grant fixture access'));
-          } else {
-            resolve();
-          }
-        });
-      });
-    },
-    { host: `${fixtureUrl}/*`, id: extensionId },
+  await popup.getByRole('button', { name: 'Enable on ImmobilienScout24' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 ImmobilienScout24 tab.',
   );
-  await extensionsPage.close();
+
+  return popup;
+}
+
+async function renderCount(): Promise<number> {
+  const count = await fixturePage
+    .locator('#transitstay-root')
+    .getAttribute('data-transitstay-render-count');
+  return Number(count);
+}
+
+async function selectTransitLine(name: string): Promise<void> {
+  await fixturePage
+    .locator('#transitstay-root')
+    .getByRole('button', { name: new RegExp(name) })
+    .click();
+}
+
+async function grantFixtureAccess(): Promise<void> {
+  await grantHostAccess(`${fixtureUrl}/*`);
+  await grantHostAccess(regionPackOrigin);
+}
+
+async function grantHostAccess(host: string): Promise<void> {
+  await grantHostAccessInChrome(context, extensionId, host);
+}
+
+async function removeHostAccess(host: string): Promise<void> {
+  await removeHostAccessInChrome(context, extensionId, host);
+}
+
+async function hasHostAccess(host: string): Promise<boolean> {
+  return await hasHostAccessInChrome(context, extensionId, host);
 }
 
 async function setExtensionEnabled(enabled: boolean): Promise<void> {

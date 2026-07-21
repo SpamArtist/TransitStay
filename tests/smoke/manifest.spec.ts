@@ -14,6 +14,8 @@ test('builds a least-privilege Chrome extension package', async () => {
   expect(manifest.host_permissions).toBeUndefined();
   expect(manifest.optional_host_permissions).toEqual([
     'http://127.0.0.1:47831/*',
+    'https://static.transitstay.test/*',
+    'https://www.immobilienscout24.de/*',
   ]);
   expect(manifest.permissions).toEqual(['scripting']);
 });

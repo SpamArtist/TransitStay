@@ -1,0 +1,69 @@
+{
+  "verdict": "FAIL",
+  "checkpoint": "Checkpoint 1",
+  "issue": 19,
+  "recordedAt": "2026-07-20T05:25:00.026Z",
+  "environment": {
+    "machine": "local Chrome Stable desktop",
+    "os": "Darwin arm64",
+    "chromeVersion": "149.0.7827.55",
+    "nodeVersion": "v24.13.0"
+  },
+  "extensionBuild": {
+    "id": "dmhemfneiepfhdekhkaibmdaflkjkckp",
+    "path": ".output/chrome-mv3",
+    "packageVersion": "0.1.0",
+    "gitSha": "0ae0c6491920b833968032c4d1815b0cb0b7d79b"
+  },
+  "disabledExtensionBaseline": {
+    "chromeVersion": "149.0.7827.55",
+    "overlayMounted": 0,
+    "filterClicks": "1",
+    "listingClicks": "1"
+  },
+  "workflow": {
+    "filterMode": "Long-distance intercity rail hidden then restored",
+    "selected": [
+      "Bus 42",
+      "Tram 7",
+      "U3",
+      "RB12"
+    ],
+    "deselected": [
+      "S8"
+    ],
+    "fifthAttemptRetainedExistingSelection": true
+  },
+  "movement": {
+    "cycles": 20,
+    "operationsPerCycle": [
+      "pan",
+      "zoom",
+      "resize"
+    ],
+    "renderCountBefore": 7,
+    "renderCountAfter": 67,
+    "maxSettledErrorPx": 0.022360679775002983,
+    "maxFrameWorkMs": 0.6,
+    "maxSvgUpdatesPerFrame": 1
+  },
+  "memory": {
+    "metric": "Resident Set Size (RSS)",
+    "residentMemoryAvailable": false,
+    "selectedIncrementalLimitMiB": 100,
+    "retainedGrowthLimitMiB": 10
+  },
+  "portalNonInterference": {
+    "filterClicks": 20,
+    "listingClicks": 20,
+    "portalCheckboxWorked": true
+  },
+  "livePortalAttempt": {
+    "status": "blocked",
+    "detail": "Public live portal did not expose a candidate map to automation."
+  },
+  "blockers": [
+    "Chrome resident memory unavailable in deterministic Playwright harness.",
+    "Public live portal did not expose a candidate map to automation."
+  ]
+}
