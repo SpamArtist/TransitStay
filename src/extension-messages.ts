@@ -50,6 +50,10 @@ export interface ActiveRegionPack {
   id: string;
   version: string;
   keyId: string;
+  scheduleCoverage?: {
+    validFrom: string;
+    validUntil: string;
+  };
   lines: ActiveTransitLine[];
 }
 

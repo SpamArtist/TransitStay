@@ -317,6 +317,12 @@ export async function resetRegionPackStorageForTestSetup(
   popup: Page,
 ): Promise<void> {
   await popup.evaluate(async () => {
+    await new Promise<void>((resolve, reject) => {
+      const deleteRequest = indexedDB.deleteDatabase('transitstay-region-packs');
+      deleteRequest.onsuccess = () => resolve();
+      deleteRequest.onblocked = () => resolve();
+      deleteRequest.onerror = () => reject(deleteRequest.error);
+    });
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('transitstay-region-packs', 1);
       request.onupgradeneeded = () => {
@@ -334,6 +340,55 @@ export async function resetRegionPackStorageForTestSetup(
     });
     db.close();
   });
+}
+
+export async function createRegionPackStorageWithoutStoreForTestSetup(
+  popup: Page,
+): Promise<void> {
+  await popup.evaluate(async () => {
+    await new Promise<void>((resolve, reject) => {
+      const deleteRequest = indexedDB.deleteDatabase('transitstay-region-packs');
+      deleteRequest.onsuccess = () => resolve();
+      deleteRequest.onblocked = () => resolve();
+      deleteRequest.onerror = () => reject(deleteRequest.error);
+    });
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-region-packs', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+  });
+}
+
+export async function seedActiveRegionPackForTestSetup(
+  popup: Page,
+  pack: unknown,
+): Promise<void> {
+  await popup.evaluate(async (candidatePack) => {
+    await new Promise<void>((resolve, reject) => {
+      const deleteRequest = indexedDB.deleteDatabase('transitstay-region-packs');
+      deleteRequest.onsuccess = () => resolve();
+      deleteRequest.onblocked = () => resolve();
+      deleteRequest.onerror = () => reject(deleteRequest.error);
+    });
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('transitstay-region-packs', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('active-region-pack');
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('active-region-pack', 'readwrite');
+      tx.objectStore('active-region-pack').put(candidatePack, 'active');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  }, pack);
 }
 
 export async function expectLiveFixtureRouteAligned(

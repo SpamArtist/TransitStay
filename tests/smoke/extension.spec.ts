@@ -9,6 +9,7 @@ import {
   test,
 } from '@playwright/test';
 import {
+  createRegionPackStorageWithoutStoreForTestSetup,
   expectLiveFixtureRouteAligned,
   fixtureUrl,
   grantHostAccess as grantHostAccessInChrome,
@@ -22,6 +23,7 @@ import {
   removeHostAccess as removeHostAccessInChrome,
   resetRegionPackStorageForTestSetup,
   routeRegionPack as routeRegionPackFiles,
+  seedActiveRegionPackForTestSetup,
 } from './support/extension-harness';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
@@ -114,6 +116,9 @@ test('installs a signed fictional Region Pack and renders its decoded routes and
 });
 
 test('rejects invalid Region Pack stages without partial activation', async () => {
+  const validManifest = JSON.parse(
+    regionPackFiles.get('manifest.json')?.toString('utf8') ?? '{}',
+  ) as Record<string, unknown>;
   const cases = [
     ['manifest-wrong-keyid.json', 'manifest-keyid'],
     ['manifest-wrong-signature.json', 'manifest-signature'],
@@ -138,12 +143,39 @@ test('rejects invalid Region Pack stages without partial activation', async () =
     ['manifest-bad-stops-extra-line.json', 'tile-schema'],
     ['manifest-bad-stops-duplicate-stop.json', 'tile-schema'],
     ['manifest-bad-stops-unknown-line.json', 'tile-schema'],
+    [
+      'manifest.json',
+      'manifest-signature',
+      new Map([
+        [
+          'manifest.json',
+          Buffer.from(
+            JSON.stringify({ ...validManifest, version: '2026.07.21-fictional.1' }),
+          ),
+        ],
+      ]),
+    ],
+    [
+      'manifest.json',
+      'manifest-schema',
+      new Map([
+        [
+          'manifest.json',
+          Buffer.from(
+            JSON.stringify({
+              ...validManifest,
+              signature: { alg: 'ECDSA-P384-SHA384', value: 'abc' },
+            }),
+          ),
+        ],
+      ]),
+    ],
   ] as const;
 
   const popup = await openPopup();
-  for (const [manifestName, code] of cases) {
+  for (const [manifestName, code, overrides] of cases) {
     await resetRegionPackStorageForTestSetup(popup);
-    await routeRegionPack(manifestName);
+    await routeRegionPack(manifestName, overrides);
     await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
     await expect(popup.getByRole('status')).toHaveText(
       'No compatible fictional property map was found. The host remains unchanged.',
@@ -151,6 +183,26 @@ test('rejects invalid Region Pack stages without partial activation', async () =
     await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
     expect(code).toMatch(/^(manifest-keyid|manifest-signature|file-hash|file-size|file-url|manifest-version|manifest-schema|catalogue-schema|tile-schema)$/);
   }
+  await popup.close();
+});
+
+test('rejects missing Region Pack files and network failures without changing the host', async () => {
+  const popup = await openPopup();
+  await resetRegionPackStorageForTestSetup(popup);
+  await routeRegionPackWithMissingFile('catalogue.json');
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+
+  await routeRegionPackNetworkFailure();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
   await popup.close();
 });
 
@@ -235,6 +287,39 @@ test('rejects oversized Region Pack responses before activation', async () => {
     'No compatible fictional property map was found. The host remains unchanged.',
   );
   await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await popup.close();
+});
+
+test('isolates IndexedDB failures from the property portal', async () => {
+  const popup = await openPopup();
+  await createRegionPackStorageWithoutStoreForTestSetup(popup);
+  await routeRegionPack();
+
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+
+  await expect(popup.getByRole('status')).toHaveText(
+    'No compatible fictional property map was found. The host remains unchanged.',
+  );
+  await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  await fixturePage.getByRole('button', { name: /Host control/ }).click();
+  await expect(fixturePage.locator('#host-control span')).toHaveText('1');
+  await popup.close();
+});
+
+test('does not present expired or not-yet-valid schedule coverage as current', async () => {
+  const popup = await openPopup();
+  for (const scheduleCoverage of [
+    { validFrom: '2026-01-01T00:00:00Z', validUntil: '2026-01-31T23:59:59Z' },
+    { validFrom: '2026-12-01T00:00:00Z', validUntil: '2026-12-31T23:59:59Z' },
+  ]) {
+    await seedActiveRegionPackForTestSetup(popup, activePackFixture(scheduleCoverage));
+    await routeRegionPackNetworkFailure();
+    await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+    await expect(popup.getByRole('status')).toHaveText(
+      'No compatible fictional property map was found. The host remains unchanged.',
+    );
+    await expect(fixturePage.locator('#transitstay-root')).toHaveCount(0);
+  }
   await popup.close();
 });
 
@@ -535,6 +620,60 @@ async function routeRegionPack(
     manifestName,
     overrides,
   });
+}
+
+async function routeRegionPackWithMissingFile(missingFileName: string): Promise<void> {
+  await context.unroute(regionPackRoute).catch(() => undefined);
+  await context.route(regionPackRoute, async (route) => {
+    const fileName = path.basename(new URL(route.request().url()).pathname);
+    if (fileName === missingFileName) {
+      await route.fulfill({ status: 404 });
+      return;
+    }
+
+    const servedName = fileName === 'manifest.json' ? 'manifest.json' : fileName;
+    const body = regionPackFiles.get(servedName);
+    await route.fulfill({
+      body,
+      contentType: servedName.endsWith('.json')
+        ? 'application/json; charset=utf-8'
+        : 'application/vnd.mapbox-vector-tile',
+      status: body ? 200 : 404,
+    });
+  });
+}
+
+async function routeRegionPackNetworkFailure(): Promise<void> {
+  await context.unroute(regionPackRoute).catch(() => undefined);
+  await context.route(regionPackRoute, async (route) => {
+    await route.abort('failed');
+  });
+}
+
+function activePackFixture(scheduleCoverage: {
+  validFrom: string;
+  validUntil: string;
+}): unknown {
+  return {
+    id: 'fictional-northstar-region',
+    keyId: 'fictional-region-test-key-2026-07',
+    lines: [
+      {
+        color: '#d33f49',
+        corridor: 'North Quay - Linden Park',
+        id: 'fictional-bus-42',
+        label: 'Bus 42',
+        mode: 'scheduled-bus',
+        route: [
+          { x: 18, y: 74 },
+          { x: 42, y: 50 },
+        ],
+        stops: [{ id: 'fictional-bus-42-stop-1', x: 18, y: 74 }],
+      },
+    ],
+    scheduleCoverage,
+    version: '2026.07.20-fictional.1',
+  };
 }
 
 async function enableOverlay(): Promise<Page> {
