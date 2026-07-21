@@ -72,25 +72,13 @@ interface ProjectedPoint {
   y: number;
 }
 
-interface RetrievalWindow extends TransitRetrievalWindow {
-  east: number;
-  north: number;
-  south: number;
-  west: number;
-  tileEast: number;
-  tileNorth: number;
-  tileSouth: number;
-  tileWest: number;
-  viewportTileEast: number;
-  viewportTileNorth: number;
-  viewportTileSouth: number;
-  viewportTileWest: number;
-}
+type RetrievalWindow = TransitRetrievalWindow;
 
 interface PreparedTransitOverlay {
   decodeLineIds: string[];
   featureLineIds: string[];
   html: string;
+  cacheAgeMs?: number;
   prepThread: 'background-cache' | 'worker';
   processedLineIds: string[];
   processedPointCount: number;
@@ -99,6 +87,7 @@ interface PreparedTransitOverlay {
 }
 
 interface TransitPreparationResult extends TransitTileSelection {
+  cacheAgeMs?: number;
   prepThread: 'background-cache' | 'worker';
 }
 
@@ -742,7 +731,7 @@ class TransitOverlayRenderer {
       return;
     }
 
-    if (!boundsContainedBySupportedRegion(state.bounds, this.activePack)) {
+    if (!boundsIntersectSupportedRegion(state.bounds, this.activePack)) {
       this.latestRequestId += 1;
       this.clearPreparedState('unsupported-area');
       renderStatus(
@@ -782,6 +771,7 @@ class TransitOverlayRenderer {
       selectedLineIds,
       state,
       retrievalWindow,
+      true,
     ).then(
       (preparedOverlay) => {
         if (this.isTornDown || requestId !== this.latestRequestId) {
@@ -804,6 +794,51 @@ class TransitOverlayRenderer {
           this.status,
           'error',
           'Transit preparation failed. Overlay disabled for this viewport.',
+        );
+      },
+    );
+  }
+
+  private refreshCachedOverlay(
+    requestId: number,
+    selectedLineIds: string[],
+    state: PropertyMapState | undefined,
+    retrievalWindow: RetrievalWindow,
+  ): void {
+    if (!this.preparationWorker || !state) {
+      return;
+    }
+    this.root.dataset.transitstayCacheRefresh = 'running';
+    void prepareTransitOverlay(
+      this.activePack,
+      this.preparationWorker,
+      selectedLineIds,
+      state,
+      retrievalWindow,
+      false,
+    ).then(
+      (preparedOverlay) => {
+        if (this.isTornDown || requestId !== this.latestRequestId) {
+          this.root.dataset.transitstayCanceledPreparations = String(
+            Number(this.root.dataset.transitstayCanceledPreparations ?? '0') + 1,
+          );
+          return;
+        }
+        this.root.dataset.transitstayCacheRefresh = 'success';
+        this.pendingOverlay = preparedOverlay;
+        this.scheduleAtomicReplacement();
+      },
+      () => {
+        if (this.isTornDown || requestId !== this.latestRequestId) {
+          return;
+        }
+        this.root.dataset.transitstayCacheRefresh = 'failed';
+        const age = Number(this.root.dataset.transitstayCacheAgeMs);
+        renderStatus(
+          this.root,
+          this.status,
+          'warning',
+          `${cacheAgeText(Number.isFinite(age) ? age : undefined)} Refresh failed; cached overlay retained.`,
         );
       },
     );
@@ -862,6 +897,12 @@ class TransitOverlayRenderer {
       preparedOverlay.processedTileKeys.join(',');
     this.root.dataset.transitstayDecodeThread = preparedOverlay.prepThread;
     this.root.dataset.transitstayPrepThread = preparedOverlay.prepThread;
+    if (preparedOverlay.cacheAgeMs !== undefined) {
+      this.root.dataset.transitstayCacheAgeMs = String(preparedOverlay.cacheAgeMs);
+      this.root.dataset.transitstayLastCacheAgeMs = String(preparedOverlay.cacheAgeMs);
+    } else {
+      delete this.root.dataset.transitstayCacheAgeMs;
+    }
     this.root.dataset.transitstayRetrievalWindow = retrievalWindowLabel(
       preparedOverlay.retrievalWindow,
     );
@@ -883,6 +924,19 @@ class TransitOverlayRenderer {
         this.status,
         'warning',
         'Selected Transit Lines have no features in this viewport.',
+      );
+    } else if (preparedOverlay.cacheAgeMs !== undefined) {
+      renderStatus(
+        this.root,
+        this.status,
+        'warning',
+        `${cacheAgeText(preparedOverlay.cacheAgeMs)} Refreshing active Retrieval Window.`,
+      );
+      this.refreshCachedOverlay(
+        this.latestRequestId,
+        this.selection.selectedIds(),
+        this.latestState,
+        preparedOverlay.retrievalWindow,
       );
     } else {
       renderPackStatus(this.root, this.status, this.activePack);
@@ -915,23 +969,72 @@ class TransitOverlayRenderer {
     delete this.root.dataset.transitstayViewportTiles;
     delete this.root.dataset.transitstayRequestedLineIds;
     delete this.root.dataset.transitstayCacheResult;
+    delete this.root.dataset.transitstayCacheAgeMs;
+    delete this.root.dataset.transitstayCacheRefresh;
+    delete this.root.dataset.transitstayLastCacheAgeMs;
     this.root.dataset.transitstayState = state;
     this.root.dataset.transitstayDecodedLineIds = '';
     this.root.dataset.transitstayFeatureLineIds = '';
   }
 }
 
-function boundsContainedBySupportedRegion(
+function boundsIntersectSupportedRegion(
   bounds: PropertyMapState['bounds'],
   pack: ActiveRegionPack,
 ): boolean {
   const region = supportedRegionForPack(pack);
+  if (region.circle) {
+    return rectangleIntersectsCircle(bounds, region.circle);
+  }
+  if (region.geodesicCircle) {
+    return rectangleIntersectsGeodesicCircle(bounds, region.geodesicCircle);
+  }
   return (
-    bounds.west >= region.bounds.west &&
-    bounds.east <= region.bounds.east &&
-    bounds.north >= region.bounds.north &&
-    bounds.south <= region.bounds.south
+    bounds.east >= region.bounds.west &&
+    bounds.west <= region.bounds.east &&
+    bounds.south >= region.bounds.north &&
+    bounds.north <= region.bounds.south
   );
+}
+
+function rectangleIntersectsCircle(
+  bounds: PropertyMapState['bounds'],
+  circle: NonNullable<ActiveRegionPack['supportedRegion']>['circle'],
+): boolean {
+  if (!circle) {
+    return false;
+  }
+  const closestX = Math.min(bounds.east, Math.max(bounds.west, circle.center.x));
+  const closestY = Math.min(bounds.south, Math.max(bounds.north, circle.center.y));
+  return Math.hypot(closestX - circle.center.x, closestY - circle.center.y) <= circle.radius;
+}
+
+function rectangleIntersectsGeodesicCircle(
+  bounds: PropertyMapState['bounds'],
+  circle: NonNullable<ActiveRegionPack['supportedRegion']>['geodesicCircle'],
+): boolean {
+  if (!circle) {
+    return false;
+  }
+  const samples = [
+    { x: bounds.west, y: bounds.north },
+    { x: bounds.east, y: bounds.north },
+    { x: bounds.east, y: bounds.south },
+    { x: bounds.west, y: bounds.south },
+    { x: (bounds.west + bounds.east) / 2, y: (bounds.north + bounds.south) / 2 },
+    { x: circle.center.longitude, y: circle.center.latitude },
+  ];
+  return samples.some((point) => {
+    if (
+      point.x < bounds.west ||
+      point.x > bounds.east ||
+      point.y < bounds.north ||
+      point.y > bounds.south
+    ) {
+      return false;
+    }
+    return geodesicDistanceKm(point.y, point.x, circle.center.latitude, circle.center.longitude) <= circle.radiusKm;
+  });
 }
 
 function renderPackStatus(
@@ -1022,6 +1125,22 @@ function coverageExpiryText(pack: ActiveRegionPack): string | undefined {
     return;
   }
   return `Valid until ${new Date(validUntil).toISOString().slice(0, 10)}.`;
+}
+
+function cacheAgeText(cacheAgeMs: number | undefined): string {
+  if (cacheAgeMs === undefined || !Number.isFinite(cacheAgeMs)) {
+    return 'Cached window age unknown.';
+  }
+  const totalSeconds = Math.max(0, Math.floor(cacheAgeMs / 1000));
+  if (totalSeconds < 60) {
+    return `Cached window age: ${totalSeconds} second${totalSeconds === 1 ? '' : 's'}.`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    return `Cached window age: ${totalMinutes} minute${totalMinutes === 1 ? '' : 's'}.`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  return `Cached window age: ${totalHours} hour${totalHours === 1 ? '' : 's'}.`;
 }
 
 function renderPackProvenance(
@@ -1132,19 +1251,29 @@ async function prepareTransitOverlay(
   selectedLineIds: string[],
   state: PropertyMapState,
   retrievalWindow: RetrievalWindow,
+  allowCache: boolean,
 ): Promise<PreparedTransitOverlay> {
-  const decodeResult = await decodeSelectedTransitLines(
-    activePack,
-    preparationWorker,
-    selectedLineIds,
-    retrievalWindow,
-  );
-  void storePreparedTransitWindow(activePack, selectedLineIds, retrievalWindow, decodeResult);
+  const decodeResult = allowCache
+    ? await decodeSelectedTransitLines(
+        activePack,
+        preparationWorker,
+        selectedLineIds,
+        retrievalWindow,
+      )
+    : await preparationWorker.prepareWindow(
+        activePack.id,
+        selectedLineIds,
+        retrievalWindow,
+      );
+  if (decodeResult.prepThread === 'worker') {
+    void storePreparedTransitWindow(activePack, selectedLineIds, retrievalWindow, decodeResult);
+  }
   const renderedLines = decodeResult.lines.flatMap((line) =>
-    renderTransitLine(line, state, retrievalWindow),
+    renderTransitLine(line, state, retrievalWindow, activePack),
   );
 
   return {
+    cacheAgeMs: decodeResult.cacheAgeMs,
     decodeLineIds: decodeResult.lines.map((line) => line.id),
     featureLineIds: renderedLines.map(({ lineId }) => lineId),
     html: renderedLines.map(({ html }) => html).join(''),
@@ -1265,6 +1394,7 @@ function transitPreparationResultFromCache(
 
   return {
     lines: response.lines,
+    cacheAgeMs: response.cacheAgeMs,
     prepThread: 'background-cache',
     processedLineIds: response.processedLineIds,
     processedPointCount: response.processedPointCount,
@@ -1497,7 +1627,7 @@ class TransitSelectionController extends EventTarget {
             <span class="swatch" style="background:${line.color}"></span>
             <span>
               <span class="line-main">${line.label}</span>
-              <span class="line-sub">${lineQualifier(line)}</span>
+              <span class="line-sub">${lineQualifier(line, this.lines)}</span>
             </span>
             <span class="line-state">${selected ? 'Selected' : 'Select'}</span>
           </button>
@@ -1508,7 +1638,7 @@ class TransitSelectionController extends EventTarget {
     this.selectedList.textContent =
       selectedLines.length === 0
         ? 'None selected'
-        : selectedLines.map((line) => lineDisplayName(line)).join(', ');
+        : selectedLines.map((line) => lineDisplayName(line, this.lines)).join(', ');
     this.root.dataset.transitstaySelectionCount = String(selectedLines.length);
   }
 }
@@ -1840,20 +1970,26 @@ function renderTransitLine(
   line: ActiveTransitLine,
   state: PropertyMapState,
   retrievalWindow: RetrievalWindow,
+  pack: ActiveRegionPack,
 ): Array<{ html: string; lineId: string }> {
   if (!lineHasFeatureInRetrievalWindow(line, retrievalWindow)) {
     return [];
   }
 
-  if (!lineHasFeatureInRetrievalWindow(line, state.bounds)) {
+  const regionLine = clipLineToSupportedRegion(line, pack);
+  if (!regionLine) {
     return [];
   }
 
-  const projectedRoute = line.route.map((point) => project(point, state));
+  if (!lineHasFeatureInRetrievalWindow(regionLine, state.bounds)) {
+    return [];
+  }
+
+  const projectedRoute = regionLine.route.map((point) => project(point, state));
   const routePath = projectedRoute
     .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
     .join(' ');
-  const stops = line.stops
+  const stops = regionLine.stops
     .flatMap((stop) => {
       if (!pointIsInBounds(stop, state)) {
         return [];
@@ -1886,14 +2022,214 @@ function pointIsInBounds(
   );
 }
 
+function clipLineToSupportedRegion(
+  line: ActiveTransitLine,
+  pack: ActiveRegionPack,
+): ActiveTransitLine | undefined {
+  const region = supportedRegionForPack(pack);
+  const route = clipRouteToSupportedRegion(line.route, region);
+  const stops = line.stops.filter((stop) => pointIsInSupportedRegion(stop, region));
+  if (route.length < 2 && stops.length === 0) {
+    return;
+  }
+  return { ...line, route, stops };
+}
+
+function clipRouteToSupportedRegion(
+  route: ReadonlyArray<ActiveTransitLine['route'][number]>,
+  region: NonNullable<ActiveRegionPack['supportedRegion']>,
+): ActiveTransitLine['route'][number][] {
+  const clipped: ActiveTransitLine['route'][number][] = [];
+  for (let index = 1; index < route.length; index += 1) {
+    const start = route[index - 1];
+    const end = route[index];
+    if (!start || !end) {
+      continue;
+    }
+    const segment = clipSegmentToSupportedRegion(start, end, region);
+    if (!segment) {
+      continue;
+    }
+    pushProjectedPoint(clipped, segment[0]);
+    pushProjectedPoint(clipped, segment[1]);
+  }
+  return clipped;
+}
+
+function clipSegmentToSupportedRegion(
+  start: ActiveTransitLine['route'][number],
+  end: ActiveTransitLine['route'][number],
+  region: NonNullable<ActiveRegionPack['supportedRegion']>,
+): [ActiveTransitLine['route'][number], ActiveTransitLine['route'][number]] | undefined {
+  if (region.circle) {
+    return clipSegmentToCircle(start, end, region.circle);
+  }
+  if (region.geodesicCircle) {
+    return clipSegmentToGeodesicCircle(start, end, region.geodesicCircle);
+  }
+  return [start, end];
+}
+
+function clipSegmentToCircle(
+  start: ActiveTransitLine['route'][number],
+  end: ActiveTransitLine['route'][number],
+  circle: NonNullable<ActiveRegionPack['supportedRegion']>['circle'],
+): [ActiveTransitLine['route'][number], ActiveTransitLine['route'][number]] | undefined {
+  if (!circle) {
+    return;
+  }
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const fx = start.x - circle.center.x;
+  const fy = start.y - circle.center.y;
+  const a = dx * dx + dy * dy;
+  const b = 2 * (fx * dx + fy * dy);
+  const c = fx * fx + fy * fy - circle.radius * circle.radius;
+  const roots = [0, 1];
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant >= 0 && a > 0) {
+    const root = Math.sqrt(discriminant);
+    roots.push((-b - root) / (2 * a), (-b + root) / (2 * a));
+  }
+  const sorted = roots
+    .filter((value) => value >= 0 && value <= 1)
+    .sort((left, right) => left - right);
+  for (let index = 1; index < sorted.length; index += 1) {
+    const enter = sorted[index - 1] ?? 0;
+    const leave = sorted[index] ?? 1;
+    const mid = (enter + leave) / 2;
+    const midPoint = interpolatePoint(start, end, mid);
+    if (pointIsInSupportedRegion(midPoint, { bounds: zeroBounds(), label: '', tileSize: 1, circle })) {
+      return [interpolatePoint(start, end, enter), interpolatePoint(start, end, leave)];
+    }
+  }
+}
+
+function clipSegmentToGeodesicCircle(
+  start: ActiveTransitLine['route'][number],
+  end: ActiveTransitLine['route'][number],
+  circle: NonNullable<ActiveRegionPack['supportedRegion']>['geodesicCircle'],
+): [ActiveTransitLine['route'][number], ActiveTransitLine['route'][number]] | undefined {
+  if (!circle) {
+    return;
+  }
+  const samples = 32;
+  let enter: number | undefined;
+  let leave: number | undefined;
+  for (let index = 0; index <= samples; index += 1) {
+    const t = index / samples;
+    const point = interpolatePoint(start, end, t);
+    if (pointIsInSupportedRegion(point, { bounds: zeroBounds(), label: '', tileSize: 1, geodesicCircle: circle })) {
+      enter ??= t;
+      leave = t;
+    }
+  }
+  return enter === undefined || leave === undefined
+    ? undefined
+    : [interpolatePoint(start, end, enter), interpolatePoint(start, end, leave)];
+}
+
+function pointIsInSupportedRegion(
+  point: ActiveTransitLine['route'][number],
+  region: NonNullable<ActiveRegionPack['supportedRegion']>,
+): boolean {
+  if (region.circle) {
+    return (
+      Math.hypot(point.x - region.circle.center.x, point.y - region.circle.center.y) <=
+      region.circle.radius
+    );
+  }
+  if (region.geodesicCircle) {
+    return (
+      geodesicDistanceKm(
+        point.y,
+        point.x,
+        region.geodesicCircle.center.latitude,
+        region.geodesicCircle.center.longitude,
+      ) <= region.geodesicCircle.radiusKm
+    );
+  }
+  return (
+    point.x >= region.bounds.west &&
+    point.x <= region.bounds.east &&
+    point.y >= region.bounds.north &&
+    point.y <= region.bounds.south
+  );
+}
+
+function geodesicDistanceKm(
+  latitude: number,
+  longitude: number,
+  centerLatitude: number,
+  centerLongitude: number,
+): number {
+  const earthRadiusKm = 6371.0088;
+  const lat1 = toRadians(latitude);
+  const lat2 = toRadians(centerLatitude);
+  const deltaLat = toRadians(centerLatitude - latitude);
+  const deltaLon = toRadians(centerLongitude - longitude);
+  const a =
+    Math.sin(deltaLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2;
+  return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function toRadians(value: number): number {
+  return (value * Math.PI) / 180;
+}
+
+function interpolatePoint(
+  start: ActiveTransitLine['route'][number],
+  end: ActiveTransitLine['route'][number],
+  t: number,
+): ActiveTransitLine['route'][number] {
+  return {
+    x: start.x + (end.x - start.x) * t,
+    y: start.y + (end.y - start.y) * t,
+  };
+}
+
+function pushProjectedPoint(
+  points: ActiveTransitLine['route'][number][],
+  point: ActiveTransitLine['route'][number],
+): void {
+  const previous = points.at(-1);
+  if (previous && previous.x === point.x && previous.y === point.y) {
+    return;
+  }
+  points.push(point);
+}
+
+function zeroBounds(): NonNullable<ActiveRegionPack['supportedRegion']>['bounds'] {
+  return { east: 0, north: 0, south: 0, west: 0 };
+}
+
 function modeLabel(mode: TransitMode): string {
   return transitModes.find(({ id }) => id === mode)?.label ?? mode;
 }
 
-function lineQualifier(line: ActiveTransitLine): string {
-  return `${modeLabel(line.mode)} - ${line.operator} - ${line.network} - ${line.corridor}`;
+function lineQualifier(line: ActiveTransitLine, lines: ActiveTransitLine[]): string {
+  const base = modeLabel(line.mode);
+  if (!hasAmbiguousPublicLabel(line, lines)) {
+    return base;
+  }
+  return `${base} - ${line.operator} - ${line.network} - ${line.corridor}`;
 }
 
-function lineDisplayName(line: ActiveTransitLine): string {
-  return `${line.label} (${line.operator}, ${line.corridor})`;
+function lineDisplayName(line: ActiveTransitLine, lines: ActiveTransitLine[]): string {
+  if (!hasAmbiguousPublicLabel(line, lines)) {
+    return line.label;
+  }
+  return `${line.label} (${line.operator}, ${line.network}, ${line.corridor})`;
+}
+
+function hasAmbiguousPublicLabel(
+  line: ActiveTransitLine,
+  lines: ActiveTransitLine[],
+): boolean {
+  return (
+    lines.filter(
+      (candidate) => candidate.mode === line.mode && candidate.label === line.label,
+    ).length > 1
+  );
 }

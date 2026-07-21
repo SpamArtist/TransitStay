@@ -27,10 +27,12 @@ interface TransitCacheEntry {
   processedPointCount: number;
   processedTileKeys: string[];
   referenced: boolean;
+  refreshedAt: string;
   tileEast: number;
   tileNorth: number;
   tileSouth: number;
   tileWest: number;
+  writtenAt: string;
 }
 
 interface TransitCacheMeta {
@@ -121,6 +123,7 @@ function buildEntry(
 ): TransitCacheEntry {
   assertValidWindowRequest(request);
   const window = request.retrievalWindow;
+  const now = new Date().toISOString();
   const entry = {
     bytes: 0,
     key: cacheKey(request),
@@ -135,10 +138,12 @@ function buildEntry(
     processedPointCount: request.processedPointCount,
     processedTileKeys: selectedLineIds(request.processedTileKeys),
     referenced: true,
+    refreshedAt: now,
     tileEast: window.tileEast,
     tileNorth: window.tileNorth,
     tileSouth: window.tileSouth,
     tileWest: window.tileWest,
+    writtenAt: now,
   };
   if (
     activePack.id !== request.packId ||
@@ -342,6 +347,8 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     !Array.isArray(record.processedTileKeys) ||
     !record.processedTileKeys.every((key) => typeof key === 'string') ||
     !Array.isArray(record.lines) ||
+    !isBoundedIsoTimestamp(record.refreshedAt) ||
+    !isBoundedIsoTimestamp(record.writtenAt) ||
     !retrievalWindow
   ) {
     return;
@@ -378,16 +385,19 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     processedPointCount: Number(record.processedPointCount),
     processedTileKeys: selectedLineIds(record.processedTileKeys),
     referenced: record.referenced,
+    refreshedAt: record.refreshedAt,
     tileEast: retrievalWindow.tileEast,
     tileNorth: retrievalWindow.tileNorth,
     tileSouth: retrievalWindow.tileSouth,
     tileWest: retrievalWindow.tileWest,
+    writtenAt: record.writtenAt,
   };
   return entry.bytes === measuredBytes({ ...entry, bytes: 0 }) ? entry : undefined;
 }
 
 function projectEntryToResponse(entry: TransitCacheEntry): TransitCacheWindowResponse {
   return {
+    cacheAgeMs: Math.max(0, Date.now() - Date.parse(entry.refreshedAt)),
     hit: true,
     lines: entry.lines.map((line) => ({
       ...line,
@@ -610,4 +620,16 @@ function readPositiveInteger(value: unknown): number | undefined {
 
 function readNonNegativeInteger(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : undefined;
+}
+
+function isBoundedIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) {
+    return false;
+  }
+  const ageMs = Math.abs(Date.now() - parsed);
+  return ageMs <= 370 * 24 * 60 * 60 * 1000;
 }
