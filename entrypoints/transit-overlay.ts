@@ -653,6 +653,8 @@ class TransitOverlayRenderer {
   private latestRequestId = 0;
   private latestState: PropertyMapState | undefined;
   private latestCacheAgeMs: number | undefined;
+  private latestRenderedHtml = '';
+  private latestRenderedViewBox = '';
   private pendingOverlay: PreparedTransitOverlay | undefined;
   private isTornDown = false;
   private readonly preparationWorker: TransitPreparationWorkerClient | undefined;
@@ -804,13 +806,18 @@ class TransitOverlayRenderer {
       return;
     }
 
-    this.mapLayer.setAttribute(
-      'viewBox',
-      `0 0 ${window.innerWidth} ${window.innerHeight}`,
-    );
-    this.mapLayer.innerHTML = preparedOverlay.html;
+    const nextViewBox = `0 0 ${window.innerWidth} ${window.innerHeight}`;
+    const changed =
+      preparedOverlay.html !== this.latestRenderedHtml ||
+      nextViewBox !== this.latestRenderedViewBox;
+    if (changed) {
+      this.mapLayer.setAttribute('viewBox', nextViewBox);
+      this.mapLayer.innerHTML = preparedOverlay.html;
+      this.latestRenderedHtml = preparedOverlay.html;
+      this.latestRenderedViewBox = nextViewBox;
+      performance.mark('transitstay:overlay-render');
+    }
     this.pendingOverlay = undefined;
-    performance.mark('transitstay:overlay-render');
     this.latestCacheAgeMs = preparedOverlay.cacheAgeMs;
     if (
       preparedOverlay.decodeLineIds.length === 0 &&
@@ -859,6 +866,8 @@ class TransitOverlayRenderer {
   private clearPreparedState(_state: string): void {
     this.pendingOverlay = undefined;
     this.mapLayer.innerHTML = '';
+    this.latestRenderedHtml = '';
+    this.latestRenderedViewBox = '';
     this.latestCacheAgeMs = undefined;
   }
 }
@@ -1062,13 +1071,10 @@ function maxTile(
 function supportedRegionForPack(
   pack: ActiveRegionPack,
 ): NonNullable<ActiveRegionPack['supportedRegion']> {
-  return (
-    pack.supportedRegion ?? {
-      bounds: { east: 100, north: 0, south: 100, west: 0 },
-      label: 'Fictional Northstar',
-      tileSize: 25,
-    }
-  );
+  if (!pack.supportedRegion) {
+    throw new Error('supported-region-missing');
+  }
+  return pack.supportedRegion;
 }
 
 async function prepareTransitOverlay(
@@ -1173,7 +1179,11 @@ async function storePreparedTransitWindow(
   retrievalWindow: RetrievalWindow,
   result: TransitPreparationResult,
 ): Promise<void> {
-  if (result.prepThread !== 'worker' || selectedLineIds.length === 0) {
+  if (
+    result.prepThread !== 'worker' ||
+    selectedLineIds.length === 0 ||
+    !activePack.generatedAt
+  ) {
     return;
   }
 
@@ -1183,6 +1193,7 @@ async function storePreparedTransitWindow(
       TransitCacheWindowResponse
     >({
       request: {
+        generatedAt: activePack.generatedAt,
         lineIds: selectedLineIds,
         lines: result.lines,
         packId: activePack.id,

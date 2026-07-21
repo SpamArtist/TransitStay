@@ -1,6 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import {
+  canonicalMunichAlphaRegion,
+  canonicalMunichAlphaRegionContract,
+} from '../../src/supported-region-geometry';
+import { validateProductionSupportedRegion } from '../../src/region-pack';
 
 const fixtureRoot = path.resolve('tests/fixtures/region-pack');
 const modes = [
@@ -72,6 +77,42 @@ test('signed public manifests declare hashed catalogue and route/stop tiles', as
   }
 });
 
+test('production Region Pack contract requires canonical Munich Alpha Region', () => {
+  const canonicalRegion = canonicalMunichAlphaRegion;
+  const canonicalCircle = canonicalRegion.geodesicCircle;
+  if (!canonicalCircle) {
+    throw new Error('canonical Munich Alpha Region circle missing');
+  }
+
+  expect(validateProductionSupportedRegion(canonicalRegion)).toBe(true);
+  expect(
+    validateProductionSupportedRegion({
+      ...canonicalRegion,
+      geodesicCircle: {
+        ...canonicalCircle,
+        center: {
+          ...canonicalCircle.center,
+          latitude: canonicalCircle.center.latitude + 0.001,
+        },
+      },
+    }),
+  ).toBe(false);
+  expect(
+    validateProductionSupportedRegion({
+      ...canonicalRegion,
+      bounds: { ...canonicalRegion.bounds, east: 11.6 },
+    }),
+  ).toBe(false);
+});
+
+test('fixture artifacts may declare wholly-fictional non-Munich regions', async () => {
+  const manifest = await readJson<PublicManifest>('manifest-circular-boundary.json');
+
+  expect(manifest.keyId).toBe('fictional-region-variant-test-key-2026-07');
+  expect(validateProductionSupportedRegion(manifest.supportedRegion)).toBe(false);
+  expect(manifest.supportedRegion.label).toBe('Fictional Circle Region');
+});
+
 interface PublicCatalogue {
   schemaVersion: number;
   packId: string;
@@ -95,6 +136,16 @@ interface PublicManifest {
   keyId: string;
   files: Record<'catalogue' | 'routes' | 'stops', PublicPackFile>;
   signature: { alg: string; value: string };
+  supportedRegion: {
+    bounds: { east: number; north: number; south: number; west: number };
+    circle?: { center: { x: number; y: number }; radius: number };
+    geodesicCircle?: {
+      center: { latitude: number; longitude: number };
+      radiusKm: number;
+    };
+    label: string;
+    tileSize: number;
+  };
 }
 
 interface PublicPackFile {

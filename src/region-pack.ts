@@ -4,6 +4,7 @@ import type {
   SupportedTransitRegion,
   TransitMode,
 } from './extension-messages';
+import { canonicalMunichAlphaRegionContract } from './supported-region-geometry';
 import { buildTransitTileIndex } from './transit-tile-index';
 
 export const regionPackDbName = 'transitstay-region-packs';
@@ -16,6 +17,7 @@ export const supportedMvtVersion = 2;
 export const maxManifestBytes = 8192;
 export const maxCatalogueBytes = 16384;
 export const maxTileBytes = 32768;
+const earthRadiusKm = 6371.0088;
 
 export interface RegionPackManifest {
   schemaVersion: number;
@@ -99,24 +101,40 @@ const transitModes: TransitMode[] = [
   'long-distance-intercity-rail',
 ];
 
-const publicKeys: Record<string, JsonWebKey> = {
+type VerificationKeyTrust = 'fixture' | 'production';
+
+interface VerificationKeyRecord {
+  jwk: JsonWebKey;
+  trust: VerificationKeyTrust;
+}
+
+const publicKeys: Record<string, VerificationKeyRecord> = {
+  // Public fixture key: accepts only static wholly-fictional test artifacts.
+  // Private signing material is offline fixture-generation input and absent
+  // from runtime/repo, so this key cannot activate production data.
   'fictional-region-test-key-2026-07': {
-    crv: 'P-256',
-    ext: true,
-    key_ops: ['verify'],
-    kty: 'EC',
-    x: 'nHerHkztokInJnzjZmJn2oM0Eb6khthyOi8OZBS9Nl4',
-    y: 'bo6Cp0urTQO5PmNTfnYPQJaaZySacky1TRu4n-oFsxU',
+    jwk: {
+      crv: 'P-256',
+      ext: true,
+      key_ops: ['verify'],
+      kty: 'EC',
+      x: 'nHerHkztokInJnzjZmJn2oM0Eb6khthyOi8OZBS9Nl4',
+      y: 'bo6Cp0urTQO5PmNTfnYPQJaaZySacky1TRu4n-oFsxU',
+    },
+    trust: 'fixture',
   },
   // Offline test-fixture rotation key. Its private material is used only to
   // generate static wholly-fictional fixtures and is not committed or shipped.
   'fictional-region-variant-test-key-2026-07': {
-    crv: 'P-256',
-    ext: true,
-    key_ops: ['verify'],
-    kty: 'EC',
-    x: 'WEMcFuaTF8SQfs0NTU1d8GQEZq2p-sZyCVowy1SAowM',
-    y: '32C6FDnsZI_5n0bJVvmprZBQKPOdZkM5tRYZ3NxLr3w',
+    jwk: {
+      crv: 'P-256',
+      ext: true,
+      key_ops: ['verify'],
+      kty: 'EC',
+      x: 'WEMcFuaTF8SQfs0NTU1d8GQEZq2p-sZyCVowy1SAowM',
+      y: '32C6FDnsZI_5n0bJVvmprZBQKPOdZkM5tRYZ3NxLr3w',
+    },
+    trust: 'fixture',
   },
 };
 
@@ -153,7 +171,13 @@ export async function installRegionPackFromManifestUrl(
   const routeFeatures = decodeMvtLayer(routesBytes, 'routes');
   const stopFeatures = decodeMvtLayer(stopsBytes, 'stops');
   assertKnownLineIds(catalogue, routeFeatures, stopFeatures);
-  const activePack = buildActivePack(manifest, catalogue, routeFeatures, stopFeatures);
+  const activePack = buildActivePack(
+    manifest,
+    String(baseUrl),
+    catalogue,
+    routeFeatures,
+    stopFeatures,
+  );
   assertActivatableScheduleCoverage(activePack.scheduleCoverage);
   await commitActiveRegionPack(activePack);
   return activePack;
@@ -213,14 +237,14 @@ function parseManifest(text: string): RegionPackManifest {
 }
 
 async function verifyManifestSignature(manifest: RegionPackManifest): Promise<void> {
-  const jwk = publicKeys[manifest.keyId];
-  if (!jwk) {
+  const keyRecord = publicKeys[manifest.keyId];
+  if (!keyRecord) {
     throw new RegionPackError('manifest-keyid');
   }
 
   const key = await crypto.subtle.importKey(
     'jwk',
-    jwk,
+    keyRecord.jwk,
     { name: 'ECDSA', namedCurve: 'P-256' },
     false,
     ['verify'],
@@ -373,11 +397,12 @@ export function parseTransitCatalogue(text: string, packId: string): TransitCata
 
 function buildActivePack(
   manifest: RegionPackManifest,
+  manifestUrl: string,
   catalogue: TransitCatalogue,
   routeFeatures: TileFeature[],
   stopFeatures: TileFeature[],
 ): ActiveRegionPack {
-  const metadata = readRequiredPackMetadata(manifest, catalogue.lines);
+  const metadata = readRequiredPackMetadata(manifest, manifestUrl, catalogue.lines);
   const routesByLine = new Map<string, Array<{ x: number; y: number }>>();
   for (const feature of routeFeatures) {
     routesByLine.set(feature.lineId, [
@@ -447,17 +472,20 @@ function mapGeometryToSupportedRegion(
 
 function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefined {
   const record = readRecord(value);
+  const keyId = isNonEmptyString(record?.keyId) ? record.keyId : undefined;
+  const keyTrust = keyId ? verificationKeyTrust(keyId) : undefined;
   if (
     !record ||
     !isNonEmptyString(record.id) ||
     !isNonEmptyString(record.version) ||
-    !isNonEmptyString(record.keyId) ||
+    !keyId ||
+    !keyTrust ||
     !Array.isArray(record.lines) ||
     !isIsoDate(record.generatedAt) ||
     !readSourceVersions(record.sourceVersions) ||
     !readStringArray(record.attribution) ||
     !readScheduleCoverage(record.scheduleCoverage) ||
-    !readSupportedRegion(record.supportedRegion) ||
+    !readSupportedRegionForTrust(record.supportedRegion, keyTrust) ||
     isScheduleCoverageNotYetValid(record.scheduleCoverage)
   ) {
     return;
@@ -505,11 +533,11 @@ function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefine
     attribution: readStringArray(record.attribution),
     generatedAt: isIsoDate(record.generatedAt) ? record.generatedAt : undefined,
     id: record.id,
-    keyId: record.keyId,
+    keyId,
     lines: expired ? [] : lines,
     scheduleCoverage: coverage,
     sourceVersions: readSourceVersions(record.sourceVersions),
-    supportedRegion: readSupportedRegion(record.supportedRegion),
+    supportedRegion: readSupportedRegionForTrust(record.supportedRegion, keyTrust),
     tileBuckets: expired ? [] : readTransitTileBuckets(record.tileBuckets),
     version: record.version,
   };
@@ -571,6 +599,7 @@ function readScheduleCoverage(
 
 function readRequiredPackMetadata(
   manifest: RegionPackManifest,
+  manifestUrl: string,
   lines: TransitCatalogueLine[],
 ): Required<
   Pick<
@@ -582,21 +611,22 @@ function readRequiredPackMetadata(
     | 'supportedRegion'
   >
 > {
+  const keyTrust = verificationKeyTrust(manifest.keyId);
   const generatedAt = isIsoDate(manifest.generatedAt)
     ? manifest.generatedAt
-    : fictionalTestOnlyGeneratedAt(manifest);
+    : fixtureArtifactOnlyGeneratedAt(manifest, manifestUrl);
   const scheduleCoverage =
     readScheduleCoverage(manifest.scheduleCoverage) ??
-    fictionalTestOnlyScheduleCoverage(manifest);
+    fixtureArtifactOnlyScheduleCoverage(manifest, manifestUrl);
   const sourceVersions =
     readSourceVersions(manifest.sourceVersions) ??
-    fictionalTestOnlySourceVersions(manifest, lines);
+    fixtureArtifactOnlySourceVersions(manifest, manifestUrl, lines);
   const attribution =
     readStringArray(manifest.attribution) ??
-    fictionalTestOnlyAttribution(manifest, lines);
+    fixtureArtifactOnlyAttribution(manifest, manifestUrl, lines);
   const supportedRegion =
-    readSupportedRegion(manifest.supportedRegion) ??
-    fictionalTestOnlySupportedRegion(manifest);
+    readSupportedRegionForTrust(manifest.supportedRegion, keyTrust) ??
+    fixtureArtifactOnlySupportedRegion(manifest, manifestUrl);
   if (
     !generatedAt ||
     !scheduleCoverage ||
@@ -637,6 +667,20 @@ function assertActivatableScheduleCoverage(
   if (isScheduleCoverageExpired(coverage)) {
     throw new RegionPackError('schedule-coverage');
   }
+}
+
+function readSupportedRegionForTrust(
+  value: unknown,
+  trust: VerificationKeyTrust | undefined,
+): SupportedTransitRegion | undefined {
+  const region = readSupportedRegion(value);
+  if (!region) {
+    return;
+  }
+  if (trust === 'fixture') {
+    return region;
+  }
+  return validateProductionSupportedRegion(region) ? region : undefined;
 }
 
 function readSupportedRegion(value: unknown): SupportedTransitRegion | undefined {
@@ -724,6 +768,61 @@ function readSupportedGeodesicCircle(
   }
 }
 
+export function validateProductionSupportedRegion(
+  region: SupportedTransitRegion,
+): boolean {
+  const circle = region.geodesicCircle;
+  return (
+    circle !== undefined &&
+    region.circle === undefined &&
+    nearlyEqual(
+      circle.center.latitude,
+      canonicalMunichAlphaRegionContract.center.latitude,
+      1e-9,
+    ) &&
+    nearlyEqual(
+      circle.center.longitude,
+      canonicalMunichAlphaRegionContract.center.longitude,
+      1e-9,
+    ) &&
+    nearlyEqual(
+      circle.radiusKm,
+      canonicalMunichAlphaRegionContract.radiusMeters / 1000,
+      1e-9,
+    ) &&
+    boundsContainCanonicalMunichAlphaCircle(region.bounds)
+  );
+}
+
+function boundsContainCanonicalMunichAlphaCircle(
+  bounds: SupportedTransitRegion['bounds'],
+): boolean {
+  const radiusKm = canonicalMunichAlphaRegionContract.radiusMeters / 1000;
+  const center = canonicalMunichAlphaRegionContract.center;
+  const latitudeDelta = toDegrees(radiusKm / earthRadiusKm);
+  const longitudeDelta = toDegrees(
+    radiusKm / (earthRadiusKm * Math.cos(toRadians(center.latitude))),
+  );
+  return (
+    bounds.west <= center.longitude - longitudeDelta + 1e-9 &&
+    bounds.east >= center.longitude + longitudeDelta - 1e-9 &&
+    bounds.north <= center.latitude - latitudeDelta + 1e-9 &&
+    bounds.south >= center.latitude + latitudeDelta - 1e-9
+  );
+}
+
+function nearlyEqual(left: number, right: number, tolerance: number): boolean {
+  return Math.abs(left - right) <= tolerance;
+}
+
+function toRadians(degrees: number): number {
+  return (degrees * Math.PI) / 180;
+}
+
+function toDegrees(radians: number): number {
+  return (radians * 180) / Math.PI;
+}
+
 function readSourceVersions(
   value: unknown,
 ): ActiveRegionPack['sourceVersions'] | undefined {
@@ -741,24 +840,40 @@ function readSourceVersions(
     : undefined;
 }
 
-function isLegacySignedFictionalFixture(manifest: RegionPackManifest): boolean {
-  return (
-    manifest.packId === 'fictional-northstar-region' &&
-    manifest.keyId === 'fictional-region-test-key-2026-07'
-  );
+function verificationKeyTrust(keyId: string): VerificationKeyTrust | undefined {
+  return publicKeys[keyId]?.trust;
 }
 
-function fictionalTestOnlyGeneratedAt(manifest: RegionPackManifest): string | undefined {
-  if (!isLegacySignedFictionalFixture(manifest)) {
+function isFixtureArtifact(manifest: RegionPackManifest, manifestUrl: string): boolean {
+  if (verificationKeyTrust(manifest.keyId) !== 'fixture') {
+    return false;
+  }
+  try {
+    const url = new URL(manifestUrl);
+    return (
+      url.origin === 'https://static.transitstay.test' &&
+      url.pathname.startsWith('/region-packs/fictional-northstar/')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function fixtureArtifactOnlyGeneratedAt(
+  manifest: RegionPackManifest,
+  manifestUrl: string,
+): string | undefined {
+  if (!isLegacyFixtureArtifact(manifest, manifestUrl)) {
     return;
   }
   return '2026-07-20T00:00:00Z';
 }
 
-function fictionalTestOnlyScheduleCoverage(
+function fixtureArtifactOnlyScheduleCoverage(
   manifest: RegionPackManifest,
+  manifestUrl: string,
 ): ActiveRegionPack['scheduleCoverage'] | undefined {
-  if (!isLegacySignedFictionalFixture(manifest)) {
+  if (!isLegacyFixtureArtifact(manifest, manifestUrl)) {
     return;
   }
   return {
@@ -767,11 +882,12 @@ function fictionalTestOnlyScheduleCoverage(
   };
 }
 
-function fictionalTestOnlySourceVersions(
+function fixtureArtifactOnlySourceVersions(
   manifest: RegionPackManifest,
+  manifestUrl: string,
   lines: TransitCatalogueLine[],
 ): ActiveRegionPack['sourceVersions'] {
-  if (!isLegacySignedFictionalFixture(manifest)) {
+  if (!isLegacyFixtureArtifact(manifest, manifestUrl)) {
     return;
   }
   return [
@@ -779,11 +895,12 @@ function fictionalTestOnlySourceVersions(
   ];
 }
 
-function fictionalTestOnlyAttribution(
+function fixtureArtifactOnlyAttribution(
   manifest: RegionPackManifest,
+  manifestUrl: string,
   lines: TransitCatalogueLine[],
 ): string[] | undefined {
-  if (!isLegacySignedFictionalFixture(manifest)) {
+  if (!isLegacyFixtureArtifact(manifest, manifestUrl)) {
     return;
   }
   return Array.from(
@@ -791,10 +908,11 @@ function fictionalTestOnlyAttribution(
   );
 }
 
-function fictionalTestOnlySupportedRegion(
+function fixtureArtifactOnlySupportedRegion(
   manifest: RegionPackManifest,
+  manifestUrl: string,
 ): SupportedTransitRegion | undefined {
-  if (!isLegacySignedFictionalFixture(manifest)) {
+  if (!isLegacyFixtureArtifact(manifest, manifestUrl)) {
     return;
   }
   return {
@@ -802,6 +920,16 @@ function fictionalTestOnlySupportedRegion(
     label: 'Fictional Northstar',
     tileSize: 25,
   };
+}
+
+function isLegacyFixtureArtifact(
+  manifest: RegionPackManifest,
+  manifestUrl: string,
+): boolean {
+  return (
+    manifest.keyId === 'fictional-region-test-key-2026-07' &&
+    isFixtureArtifact(manifest, manifestUrl)
+  );
 }
 
 function assertKnownLineIds(
