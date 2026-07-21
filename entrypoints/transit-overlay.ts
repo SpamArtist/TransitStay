@@ -710,6 +710,7 @@ class TransitOverlayRenderer {
 
     const coverageState = scheduleCoverageState(this.activePack);
     if (coverageState === 'expired') {
+      this.latestRequestId += 1;
       this.clearPreparedState('coverage-expired');
       renderStatus(
         this.root,
@@ -720,7 +721,8 @@ class TransitOverlayRenderer {
       return;
     }
 
-    if (!boundsOverlapSupportedRegion(state.bounds, this.activePack)) {
+    if (!boundsContainedBySupportedRegion(state.bounds, this.activePack)) {
+      this.latestRequestId += 1;
       this.clearPreparedState('unsupported-area');
       renderStatus(
         this.root,
@@ -855,22 +857,26 @@ class TransitOverlayRenderer {
     this.pendingOverlay = undefined;
     this.mapLayer.innerHTML = '';
     delete this.root.dataset.transitstayLastPath;
+    delete this.root.dataset.transitstayRetrievalWindow;
+    delete this.root.dataset.transitstayViewportTiles;
+    delete this.root.dataset.transitstayRequestedLineIds;
+    delete this.root.dataset.transitstayCacheResult;
     this.root.dataset.transitstayState = state;
     this.root.dataset.transitstayDecodedLineIds = '';
     this.root.dataset.transitstayFeatureLineIds = '';
   }
 }
 
-function boundsOverlapSupportedRegion(
+function boundsContainedBySupportedRegion(
   bounds: PropertyMapState['bounds'],
   pack: ActiveRegionPack,
 ): boolean {
   const region = supportedRegionForPack(pack);
   return (
-    bounds.east >= region.bounds.west &&
-    bounds.west <= region.bounds.east &&
-    bounds.south >= region.bounds.north &&
-    bounds.north <= region.bounds.south
+    bounds.west >= region.bounds.west &&
+    bounds.east <= region.bounds.east &&
+    bounds.north >= region.bounds.north &&
+    bounds.south <= region.bounds.south
   );
 }
 

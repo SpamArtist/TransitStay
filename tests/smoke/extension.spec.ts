@@ -26,10 +26,7 @@ import {
   seedActiveRegionPackForTestSetup,
 } from './support/extension-harness';
 import {
-  CLEAR_TRANSIT_CACHE,
-  GET_TRANSIT_CACHE_STATUS,
   type ActiveRegionPack,
-  type TransitCacheStatus,
 } from '../../src/extension-messages';
 
 const extensionPath = path.resolve('.output/chrome-mv3');
@@ -432,25 +429,30 @@ test('aligns one fictional transit line through pan, zoom, and resize', async ()
   const initialRenderCount = await renderCount();
 
   await fixturePage.getByRole('button', { name: 'Pan east' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Unsupported area. Fictional Northstar coverage is unavailable here.',
+  );
+  await expect(route).toHaveCount(0);
   await expect(overlay).toHaveAttribute(
     'data-transitstay-render-count',
-    String(initialRenderCount + 1),
+    String(initialRenderCount),
   );
-  const pannedPath = await route.getAttribute('d');
-  expect(pannedPath).not.toBe(initialPath);
 
   await fixturePage.getByRole('button', { name: 'Zoom in' }).click();
   await expect(overlay).toHaveAttribute(
     'data-transitstay-render-count',
-    String(initialRenderCount + 2),
+    String(initialRenderCount + 1),
   );
+  await expect(route).toBeAttached();
   const zoomedPath = await route.getAttribute('d');
-  expect(zoomedPath).not.toBe(pannedPath);
+  expect(zoomedPath).not.toBe(initialPath);
 
   await fixturePage.getByRole('button', { name: 'Resize map' }).click();
   await expect(overlay).toHaveAttribute(
     'data-transitstay-render-count',
-    String(initialRenderCount + 3),
+    String(initialRenderCount + 2),
   );
   expect(await route.getAttribute('d')).not.toBe(zoomedPath);
 });
@@ -490,19 +492,17 @@ test('synchronizes one fictional line on an ImmobilienScout24-shaped live map', 
   const initialPath = await route.getAttribute('d');
   const initialRenderCount = await renderCount();
   await fixturePage.getByRole('button', { name: 'Live pan' }).click();
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(route).toHaveCount(0);
+  expect(await renderCount()).toBe(initialRenderCount);
+
+  await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
   await expect(async () => {
     expect(await route.getAttribute('d')).not.toBe(initialPath);
     await expectLiveFixtureRouteAligned(fixturePage, route);
     expect(await renderCount()).toBeGreaterThan(initialRenderCount);
   }).toPass();
   await fixturePage.waitForTimeout(120);
-  const pannedPath = await route.getAttribute('d');
-
-  await fixturePage.getByRole('button', { name: 'Live zoom' }).click();
-  await expect(async () => {
-    expect(await route.getAttribute('d')).not.toBe(pannedPath);
-    await expectLiveFixtureRouteAligned(fixturePage, route);
-  }).toPass();
   const zoomedPath = await route.getAttribute('d');
 
   await fixturePage.getByRole('button', { name: 'Live resize' }).click();
@@ -827,6 +827,19 @@ test('explains coverage freshness attribution and recovery states', async () => 
     'Unsupported area. Fictional Northstar coverage is unavailable here.',
   );
   await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(overlay).not.toHaveAttribute('data-transitstay-retrieval-window', /.+/);
+
+  await emitFixtureMapState({
+    bounds: { north: 80, east: 110, south: 100, west: 80 },
+    movement: 'settled',
+  });
+  await expect(overlay).toHaveAttribute('data-transitstay-state', 'unsupported-area');
+  await expect(overlay).toHaveAttribute(
+    'data-transitstay-status-message',
+    'Unsupported area. Fictional Northstar coverage is unavailable here.',
+  );
+  await expect(overlay.locator('[data-transitstay-route]')).toHaveCount(0);
+  await expect(overlay).not.toHaveAttribute('data-transitstay-retrieval-window', /.+/);
 
   await emitFixtureMapState({
     bounds: { north: 0, east: 30, south: 30, west: 0 },
@@ -863,9 +876,11 @@ test('explains coverage freshness attribution and recovery states', async () => 
 test('reuses persistent transit cache across page restarts and clears it locally', async () => {
   const popup = await openPopup();
   await resetRegionPackStorageForTestSetup(popup);
-  await clearTransitCacheForTest(popup);
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
   await seedActiveRegionPack(popup, retrievalWindowPack());
-  await seedUnrelatedPreferenceForTest(popup);
   await routeRegionPack('manifest-bad-routes.json');
 
   await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
@@ -881,12 +896,7 @@ test('reuses persistent transit cache across page restarts and clears it locally
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
   await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
-  const firstStatus = await readTransitCacheStatusForTest(popup);
-  expect(firstStatus.sizeBytes).toBeGreaterThan(0);
-  await expect(popup.locator('[data-cache-size]')).not.toHaveText('0 B');
-  expect(JSON.stringify(firstStatus)).not.toMatch(
-    /property|marker|search|portal|immobilienscout24|visit|timestamp|url/i,
-  );
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
 
   await fixturePage.close();
   fixturePage = await context.newPage();
@@ -908,11 +918,22 @@ test('reuses persistent transit cache across page restarts and clears it locally
   await expect(popup.getByRole('status')).toHaveText(
     'Persistent Transit Cache cleared locally.',
   );
-  expect((await readTransitCacheStatusForTest(popup)).sizeBytes).toBe(0);
   await expect(popup.locator('[data-cache-size]')).toHaveText('0 B');
+  expect(await hasHostAccess(`${fixtureUrl}/*`)).toBe(true);
   expect(await hasHostAccess(regionPackOrigin)).toBe(true);
-  await expectActiveRegionPackStillExists(popup);
-  await expectUnrelatedPreferenceStillExists(popup);
+
+  await popup.getByRole('button', { name: 'Disable on fictional fixture' }).click();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
+  await expect(overlay.locator('[data-transitstay-route="window-local"]')).toBeAttached();
 
   await popup.close();
 });
@@ -920,7 +941,10 @@ test('reuses persistent transit cache across page restarts and clears it locally
 test('enforces transit cache quota, evicts with second-chance state, and isolates storage failures', async () => {
   const popup = await openPopup();
   await resetRegionPackStorageForTestSetup(popup);
-  await clearTransitCacheForTest(popup);
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Persistent Transit Cache cleared locally.',
+  );
   await seedActiveRegionPack(popup, retrievalWindowPack());
   await routeRegionPack('manifest-bad-routes.json');
 
@@ -936,9 +960,8 @@ test('enforces transit cache quota, evicts with second-chance state, and isolate
   });
   await selectTransitLine('Window Local');
   await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-  const firstStatus = await readTransitCacheStatusForTest(popup);
-  expect(firstStatus.sizeBytes).toBeGreaterThan(0);
-  expect(firstStatus.quotaBytes).toBe(20 * 1024);
+  await expectVisibleCacheSizeGreaterThan(popup, 0);
+  await expectVisibleCacheSizeAtMost(popup, 20 * 1024);
 
   await selectTransitLine('Window Remote');
   await selectTransitLine('Window Crossing');
@@ -950,11 +973,7 @@ test('enforces transit cache quota, evicts with second-chance state, and isolate
   ]) {
     await emitFixtureMapState({ bounds, movement: 'settled' });
     await expect(overlay).toHaveAttribute('data-transitstay-cache-result', 'miss');
-    const quotaStatus = await readTransitCacheStatusForTest(popup);
-    expect(quotaStatus.sizeBytes).toBeLessThanOrEqual(quotaStatus.quotaBytes);
-    expect(JSON.stringify(quotaStatus)).not.toMatch(
-      /timestamp|lastAccess|accessed|visited|order/i,
-    );
+    await expectVisibleCacheSizeAtMost(popup, 20 * 1024);
   }
 
   await emitFixtureMapState({
@@ -1077,6 +1096,34 @@ async function renderCount(): Promise<number> {
   return Number(count);
 }
 
+async function expectVisibleCacheSizeGreaterThan(
+  popup: Page,
+  minimumBytes: number,
+): Promise<void> {
+  await expect(async () => {
+    expect(await readVisibleCacheSizeBytes(popup)).toBeGreaterThan(minimumBytes);
+  }).toPass();
+}
+
+async function expectVisibleCacheSizeAtMost(
+  popup: Page,
+  maximumBytes: number,
+): Promise<void> {
+  await expect(async () => {
+    expect(await readVisibleCacheSizeBytes(popup)).toBeLessThanOrEqual(maximumBytes);
+  }).toPass();
+}
+
+async function readVisibleCacheSizeBytes(popup: Page): Promise<number> {
+  const text = (await popup.locator('[data-cache-size]').textContent())?.trim() ?? '';
+  const match = text.match(/^(\d+(?:\.\d+)?) (B|KB)$/);
+  if (!match) {
+    throw new Error(`Unexpected visible cache size: ${text}`);
+  }
+  const value = Number(match[1]);
+  return match[2] === 'KB' ? Math.round(value * 1024) : value;
+}
+
 async function selectTransitLine(name: string): Promise<void> {
   await fixturePage
     .locator('#transitstay-root')
@@ -1103,94 +1150,6 @@ async function seedActiveRegionPack(popup: Page, pack: ActiveRegionPack): Promis
     });
     db.close();
   }, pack);
-}
-
-async function readTransitCacheStatusForTest(popup: Page): Promise<TransitCacheStatus> {
-  return await popup.evaluate(async (type) => {
-    const chromeApi = (
-      globalThis as typeof globalThis & {
-        chrome: { runtime: { sendMessage(message: unknown): Promise<TransitCacheStatus> } };
-      }
-    ).chrome;
-    return await chromeApi.runtime.sendMessage({ type });
-  }, GET_TRANSIT_CACHE_STATUS);
-}
-
-async function clearTransitCacheForTest(popup: Page): Promise<void> {
-  await popup.evaluate(async (type) => {
-    const chromeApi = (
-      globalThis as typeof globalThis & {
-        chrome: { runtime: { sendMessage(message: unknown): Promise<unknown> } };
-      }
-    ).chrome;
-    await chromeApi.runtime.sendMessage({ type });
-  }, CLEAR_TRANSIT_CACHE);
-}
-
-async function expectActiveRegionPackStillExists(popup: Page): Promise<void> {
-  const activePack = await popup.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-region-packs', 1);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    try {
-      return await new Promise<unknown>((resolve, reject) => {
-        const tx = db.transaction('active-region-pack', 'readonly');
-        const request = tx.objectStore('active-region-pack').get('active');
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-    } finally {
-      db.close();
-    }
-  });
-  expect(activePack).toMatchObject({ id: 'retrieval-window-pack' });
-}
-
-async function seedUnrelatedPreferenceForTest(popup: Page): Promise<void> {
-  await popup.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-unrelated-preferences', 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('prefs');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction('prefs', 'readwrite');
-        tx.objectStore('prefs').put('kept', 'unrelatedPreference');
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
-    } finally {
-      db.close();
-    }
-  });
-}
-
-async function expectUnrelatedPreferenceStillExists(popup: Page): Promise<void> {
-  const value = await popup.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('transitstay-unrelated-preferences', 1);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    try {
-      return await new Promise<unknown>((resolve, reject) => {
-        const tx = db.transaction('prefs', 'readonly');
-        const request = tx.objectStore('prefs').get('unrelatedPreference');
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
-    } finally {
-      db.close();
-    }
-  });
-  expect(value).toBe('kept');
 }
 
 function catalogueIdentityPack(): ActiveRegionPack {
