@@ -934,6 +934,36 @@ test('retains cache-hit overlay and age when signed pack refresh install fails',
   await popup.close();
 });
 
+test('derives cache-hit age from shared pack freshness for renamed packs', async () => {
+  const popup = await openPopup();
+  await popup.getByRole('button', { name: 'Clear cache' }).click();
+  await installSignedRegionPack(popup, 'manifest-freshness.json');
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expect(fixturePage.locator('#transitstay-root').locator('[data-transitstay-route="window-local"]')).toBeAttached();
+
+  await fixturePage.close();
+  fixturePage = await context.newPage();
+  await fixturePage.goto(fixtureUrl);
+  await routeRegionPackNetworkFailure();
+  await popup.getByRole('button', { name: 'Enable on fictional fixture' }).click();
+  await expect(popup.getByRole('status')).toHaveText(
+    'Transit Overlay enabled on 1 fixture tab.',
+  );
+  await emitFixtureMapState({
+    bounds: { north: 0, east: 30, south: 30, west: 0 },
+    movement: 'settled',
+  });
+  await selectTransitLine('Window Local');
+  await expectOverlayStatusText(
+    /Cached window age: \d+ hour[s]?\. Refreshing active Retrieval Window\./,
+  );
+  await popup.close();
+});
+
 test('lets the latest cache refresh win after rapid Retrieval Window changes', async () => {
   const popup = await openPopup();
   await popup.getByRole('button', { name: 'Clear cache' }).click();

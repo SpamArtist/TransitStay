@@ -11,6 +11,30 @@ type GeodesicCircle = NonNullable<SupportedTransitRegion['geodesicCircle']>;
 const earthRadiusKm = 6371.0088;
 const poleGuardDegrees = 89;
 const regionBoundaryEpsilon = 1e-9;
+const kilometersPerMeter = 0.001;
+
+export const canonicalMunichAlphaRegionContract = {
+  center: {
+    latitude: 48.137231,
+    longitude: 11.575509,
+  },
+  radiusMeters: 80000,
+} as const;
+
+export const canonicalMunichAlphaRegion: SupportedTransitRegion = {
+  bounds: {
+    east: 12.67,
+    north: 47.41,
+    south: 48.87,
+    west: 10.49,
+  },
+  geodesicCircle: {
+    center: canonicalMunichAlphaRegionContract.center,
+    radiusKm: canonicalMunichAlphaRegionContract.radiusMeters * kilometersPerMeter,
+  },
+  label: 'Munich Alpha Region',
+  tileSize: 1,
+};
 
 export function boundsIntersectSupportedRegion(
   bounds: Bounds,

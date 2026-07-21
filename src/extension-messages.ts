@@ -59,6 +59,7 @@ export interface TransitCacheWindowResponse {
 }
 
 export interface TransitCacheWindowStoreRequest extends TransitCacheWindowRequest {
+  generatedAt: string;
   lines: ActiveTransitLine[];
   processedLineIds: string[];
   processedPointCount: number;
@@ -199,6 +200,7 @@ function hasValidTransitCacheWindowStoreRequest(
       request,
       type: GET_TRANSIT_CACHE_WINDOW,
     }) &&
+    typeof request?.generatedAt === 'string' &&
     Array.isArray(request?.lines) &&
     Array.isArray(request.processedLineIds) &&
     request.processedLineIds.every((lineId) => typeof lineId === 'string') &&

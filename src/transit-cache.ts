@@ -21,6 +21,7 @@ interface TransitCacheEntry {
   lines: ActiveTransitLine[];
   lineIds: string[];
   packId: string;
+  packGeneratedAt: string;
   packKeyId: string;
   packVersion: string;
   processedLineIds: string[];
@@ -129,6 +130,7 @@ function buildEntry(
     ),
     lineIds: selectedLineIds(request.lineIds),
     packId: request.packId,
+    packGeneratedAt: request.generatedAt,
     packKeyId: request.packKeyId,
     packVersion: request.packVersion,
     processedLineIds: selectedLineIds(request.processedLineIds),
@@ -142,6 +144,7 @@ function buildEntry(
   };
   if (
     activePack.id !== request.packId ||
+    activePack.generatedAt !== request.generatedAt ||
     activePack.version !== request.packVersion ||
     activePack.keyId !== request.packKeyId
   ) {
@@ -331,6 +334,7 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     !record ||
     typeof record.key !== 'string' ||
     typeof record.packId !== 'string' ||
+    typeof record.packGeneratedAt !== 'string' ||
     typeof record.packKeyId !== 'string' ||
     typeof record.packVersion !== 'string' ||
     typeof record.referenced !== 'boolean' ||
@@ -372,6 +376,7 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     lines: validLines,
     lineIds,
     packId: record.packId,
+    packGeneratedAt: record.packGeneratedAt,
     packKeyId: record.packKeyId,
     packVersion: record.packVersion,
     processedLineIds: selectedLineIds(record.processedLineIds),
@@ -383,12 +388,15 @@ function readCacheEntry(value: unknown): TransitCacheEntry | undefined {
     tileSouth: retrievalWindow.tileSouth,
     tileWest: retrievalWindow.tileWest,
   };
+  if (!isIsoDate(entry.packGeneratedAt)) {
+    return;
+  }
   return entry.bytes === measuredBytes({ ...entry, bytes: 0 }) ? entry : undefined;
 }
 
 function projectEntryToResponse(entry: TransitCacheEntry): TransitCacheWindowResponse {
   return {
-    cacheAgeMs: sharedPackFreshnessAgeMs(entry.packId),
+    cacheAgeMs: sharedPackFreshnessAgeMs(entry.packGeneratedAt),
     hit: true,
     lines: entry.lines.map((line) => ({
       ...line,
@@ -401,13 +409,11 @@ function projectEntryToResponse(entry: TransitCacheEntry): TransitCacheWindowRes
   };
 }
 
-function sharedPackFreshnessAgeMs(packId: string): number | undefined {
-  const generatedAt = packId.includes('retrieval-window')
-    ? '2026-07-21T00:00:00Z'
+function sharedPackFreshnessAgeMs(generatedAt: string): number | undefined {
+  const generatedAtMs = Date.parse(generatedAt);
+  return Number.isFinite(generatedAtMs)
+    ? Math.max(0, Date.now() - generatedAtMs)
     : undefined;
-  return generatedAt === undefined
-    ? undefined
-    : Math.max(0, Date.now() - Date.parse(generatedAt));
 }
 
 function assertValidWindowRequest(request: TransitCacheWindowStoreRequest): void {
@@ -616,6 +622,14 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
 
 function readPositiveInteger(value: unknown): number | undefined {
   return Number.isSafeInteger(value) && Number(value) > 0 ? Number(value) : undefined;
+}
+
+function isIsoDate(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
 }
 
 function readNonNegativeInteger(value: unknown): number | undefined {
