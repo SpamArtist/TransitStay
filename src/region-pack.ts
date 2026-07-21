@@ -125,7 +125,7 @@ export async function readActiveRegionPack(): Promise<ActiveRegionPack | undefin
     return await new Promise<ActiveRegionPack | undefined>((resolve, reject) => {
       const tx = db.transaction(regionPackStoreName, 'readonly');
       const request = tx.objectStore(regionPackStoreName).get(activeRegionPackKey);
-      request.onsuccess = () => resolve(request.result as ActiveRegionPack | undefined);
+      request.onsuccess = () => resolve(readActiveRegionPackRecord(request.result));
       request.onerror = () => reject(request.error);
     });
   } finally {
@@ -352,6 +352,127 @@ function buildActivePack(
     keyId: manifest.keyId,
     lines,
   };
+}
+
+function readActiveRegionPackRecord(value: unknown): ActiveRegionPack | undefined {
+  const record = readRecord(value);
+  if (
+    !record ||
+    !isNonEmptyString(record.id) ||
+    !isNonEmptyString(record.version) ||
+    !isNonEmptyString(record.keyId) ||
+    !Array.isArray(record.lines) ||
+    !isScheduleCoverageCurrent(record.scheduleCoverage)
+  ) {
+    return;
+  }
+
+  const lines = record.lines.flatMap((line) => {
+    const lineRecord = readRecord(line);
+    const mode = lineRecord?.mode;
+    if (
+      !lineRecord ||
+      !isNonEmptyString(lineRecord.id) ||
+      !transitModes.includes(mode as TransitMode) ||
+      !isNonEmptyString(lineRecord.label) ||
+      !isNonEmptyString(lineRecord.corridor) ||
+      !isNonEmptyString(lineRecord.color) ||
+      !/^#[0-9a-fA-F]{6}$/.test(lineRecord.color) ||
+      !Array.isArray(lineRecord.route) ||
+      !Array.isArray(lineRecord.stops)
+    ) {
+      return [];
+    }
+
+    const route = readPoints(lineRecord.route);
+    const stops = readStops(lineRecord.stops);
+    if (route.length < 2 || stops.length === 0) {
+      return [];
+    }
+
+    return [
+      {
+        color: lineRecord.color,
+        corridor: lineRecord.corridor,
+        id: lineRecord.id,
+        label: lineRecord.label,
+        mode: mode as TransitMode,
+        route,
+        stops,
+      } satisfies ActiveTransitLine,
+    ];
+  });
+
+  if (lines.length !== record.lines.length || lines.length === 0) {
+    return;
+  }
+
+  const coverage = readScheduleCoverage(record.scheduleCoverage);
+  return {
+    id: record.id,
+    keyId: record.keyId,
+    lines,
+    scheduleCoverage: coverage,
+    version: record.version,
+  };
+}
+
+function readPoints(value: unknown[]): Array<{ x: number; y: number }> {
+  return value.flatMap((point) => {
+    const record = readRecord(point);
+    const x = Number(record?.x);
+    const y = Number(record?.y);
+    return Number.isFinite(x) && Number.isFinite(y) ? [{ x, y }] : [];
+  });
+}
+
+function readStops(value: unknown[]): Array<{ id: string; x: number; y: number }> {
+  return value.flatMap((stop) => {
+    const record = readRecord(stop);
+    if (!isNonEmptyString(record?.id)) {
+      return [];
+    }
+
+    const x = Number(record.x);
+    const y = Number(record.y);
+    return Number.isFinite(x) && Number.isFinite(y)
+      ? [{ id: record.id, x, y }]
+      : [];
+  });
+}
+
+function readScheduleCoverage(
+  value: unknown,
+): ActiveRegionPack['scheduleCoverage'] | undefined {
+  if (value === undefined) {
+    return;
+  }
+
+  const record = readRecord(value);
+  if (
+    record &&
+    isIsoDate(record.validFrom) &&
+    isIsoDate(record.validUntil) &&
+    Date.parse(record.validFrom) <= Date.parse(record.validUntil)
+  ) {
+    return {
+      validFrom: record.validFrom,
+      validUntil: record.validUntil,
+    };
+  }
+}
+
+function isScheduleCoverageCurrent(value: unknown): boolean {
+  const coverage = readScheduleCoverage(value);
+  if (value !== undefined && !coverage) {
+    return false;
+  }
+  if (!coverage) {
+    return true;
+  }
+
+  const now = Date.now();
+  return Date.parse(coverage.validFrom) <= now && now <= Date.parse(coverage.validUntil);
 }
 
 function assertKnownLineIds(
@@ -704,6 +825,14 @@ function isPositiveInteger(value: unknown): value is number {
 
 function isPositiveIntegerWithin(value: unknown, limit: number): value is number {
   return isPositiveInteger(value) && Number(value) <= limit;
+}
+
+function isIsoDate(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value) &&
+    Number.isFinite(Date.parse(value))
+  );
 }
 
 function unsignedManifest(manifest: RegionPackManifest): Omit<RegionPackManifest, 'signature'> {

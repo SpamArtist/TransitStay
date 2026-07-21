@@ -135,7 +135,15 @@ async function installRequiredRegionPack(): Promise<boolean> {
     await installRegionPackFromManifestUrl(FICTIONAL_REGION_PACK_MANIFEST_URL);
     return true;
   } catch {
-    return (await readActiveRegionPack()) !== undefined;
+    return (await safeReadActiveRegionPack()) !== undefined;
+  }
+}
+
+async function safeReadActiveRegionPack(): Promise<ActiveRegionPack | undefined> {
+  try {
+    return await readActiveRegionPack();
+  } catch {
+    return undefined;
   }
 }
 
